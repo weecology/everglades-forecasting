@@ -43,8 +43,8 @@ SCALES_TO_RUN <- c("system", "subregion")
 MVGAM_MODELS <- c("ar", "ar_exog")
 FABLE_MODELS <- character()
 
-FORECAST_HORIZON <- 2L
-CV_WINDOWS <- 1L                  # Set NULL after the smoke test succeeds.
+FORECAST_HORIZON <- 4L
+CV_WINDOWS <- NULL                  # Set NULL after the smoke test succeeds.
 
 RUN_BY_REGION <- TRUE
 EXCLUDE_REGIONS <- c("bigcypress", "coastal")
