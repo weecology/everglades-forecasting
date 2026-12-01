@@ -44,7 +44,7 @@ MVGAM_MODELS <- c("ar", "ar_exog")
 FABLE_MODELS <- character()
 
 FORECAST_HORIZON <- 4L
-CV_WINDOWS <- NULL                  # Set NULL after the smoke test succeeds.
+CV_WINDOWS <- NULL                  
 
 RUN_BY_REGION <- TRUE
 EXCLUDE_REGIONS <- c("bigcypress", "coastal")
