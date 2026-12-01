@@ -52,10 +52,10 @@ EXCLUDE_REGIONS <- c("bigcypress", "coastal")
 UPDATE_BIRDS <- FALSE
 UPDATE_WATER <- FALSE
 
-GENERATE_NATIVE_PNGS <- TRUE
-GENERATE_FORECAST_PDF <- TRUE
+GENERATE_NATIVE_PNGS <- FALSE
+GENERATE_FORECAST_PDF <- FALSE
 
-SEED <- 1234L
+# SEED <- 1234L
 
 # =============================================================================
 # BASIC HELPERS

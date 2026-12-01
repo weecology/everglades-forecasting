@@ -15,6 +15,7 @@ fit_mvgam_baseline <- function(train_data, test_data, config) {
   
   n_series <- length(unique(as.character(train_data$series)))
   
+  #this is doing it by subregions - need to check that it's not affecting the individual birds. 
   observation_formula <- if (n_series > 1L) {
     count ~ -1 + series
   } else {
@@ -26,7 +27,7 @@ fit_mvgam_baseline <- function(train_data, test_data, config) {
     paste(deparse(observation_formula), collapse = " "),
     "\n"
   )
-  
+  cat("    Series levels:", paste(unique(as.character(train_data$series)), collapse = ", "), "\n")
   cat(glue::glue("    N series: {n_series}\n"))
   # saveRDS(train_data, file = glue::glue("debug_train_{unique(train_data$series)[1]}.rds"))
   # saveRDS(test_data,  file = glue::glue("debug_test_{unique(train_data$series)[1]}.rds"))
@@ -35,7 +36,7 @@ fit_mvgam_baseline <- function(train_data, test_data, config) {
   
   tryCatch({
     model <- mvgam(
-      formula  = count ~ 1,
+      formula  = observation_formula,
       data     = train_data,
       #newdata  = test_data,
       family   = model_family,

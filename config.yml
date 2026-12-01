@@ -242,10 +242,11 @@ test_subregion:
 # Subregion — separate model per region (slow, for comparison only)
 test_subregion_separate:
   inherits: test_subregion
-
   spatial:
-    run_by_region: true
-
+    level: subregion
+    min_years_required: 15
+    exclude_regions: ["bigcypress", "coastal"]
+    run_by_region: true            # only change from test_subregion
   models:
     mvgam:
       - baseline
