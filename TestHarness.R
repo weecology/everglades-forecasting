@@ -26,7 +26,7 @@ TEST_CONFIG <- list(
     level            = "subregion",
     include_species  = "all",
     include_unknowns = FALSE,
-    forecast_totals  = TRUE,
+    forecast_totals  = FALSE,
     run_by_region    = TRUE,
     exclude_regions  = c("bigcypress", "coastal")
   ),

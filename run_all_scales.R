@@ -44,7 +44,7 @@ MVGAM_MODELS <- c("ar", "ar_exog")
 FABLE_MODELS <- character()
 
 FORECAST_HORIZON <- 4L
-CV_WINDOWS <- NULL                  
+CV_WINDOWS <- NULL                  # Set NULL after the smoke test succeeds.
 
 RUN_BY_REGION <- TRUE
 EXCLUDE_REGIONS <- c("bigcypress", "coastal")
@@ -52,10 +52,10 @@ EXCLUDE_REGIONS <- c("bigcypress", "coastal")
 UPDATE_BIRDS <- FALSE
 UPDATE_WATER <- FALSE
 
-GENERATE_NATIVE_PNGS <- FALSE
-GENERATE_FORECAST_PDF <- FALSE
+GENERATE_NATIVE_PNGS <- TRUE
+GENERATE_FORECAST_PDF <- TRUE
 
-# SEED <- 1234L
+SEED <- NULL #24L
 
 # =============================================================================
 # BASIC HELPERS
@@ -621,7 +621,7 @@ for (model_key in names(models_to_test)) {
     destination <- NA_character_
     status <- "failed"
     
-    set.seed(SEED)
+    if (!is.null(SEED)) set.seed(SEED)
     
     completed <- tryCatch({
       run_forecasting_pipeline()
