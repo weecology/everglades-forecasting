@@ -6,15 +6,15 @@ fit_mvgam_ar_exog_plus <- function(train_data, test_data, config) {
   # =========================================================================
   
   model_family <- if (is.null(config$family)) {
-    nb()
+    negbinomial()
   } else if (config$family == "poisson") {
     poisson()
   } else if (config$family == "nb") {
-    nb()
+    negbinomial()
   } else if (config$family == "gaussian") {
     gaussian()
   } else {
-    nb()
+    negbinomial()
   }
   
   # =========================================================================
@@ -89,7 +89,7 @@ fit_mvgam_ar_exog_plus <- function(train_data, test_data, config) {
                          s(init_depth,         bs = 'cr', k = .(k_init)) +
                          ti(breed_season_depth, dry_days,  bs = 'cr', k = .(k_ti)) +
                          ti(breed_season_depth, recession, bs = 'cr', k = .(k_ti)) +
-                         ti(init_depth,         dry_days,  bs = 'cr', k = .(k_ti))
+                         ti(init_depth,         dry_days,  bs = 'cr', k = .(k_ti)) 
   )
   
   # =========================================================================
@@ -99,15 +99,13 @@ fit_mvgam_ar_exog_plus <- function(train_data, test_data, config) {
   tryCatch({
     model <- mvgam(
       formula       = count ~ 1,
-      trend_formula = trend_form,
-      trend_model   = mvgam::AR(p = 1),
+      trend_formula = trend_form + AR(p=1),                  #need to figure out how to get AR(p=1)
       data          = train_data,
       family        = model_family,
-      noncentred    = TRUE,
-      control       = list(adapt_delta = 0.99, max_treedepth = 12),
-      chains        = config$chains,
-      burnin        = config$burnin,
-      samples       = config$samples
+      control      = list(adapt_delta = 0.99, max_treedepth = 12),
+      chains       = config$chains,
+      warmup       = config$burnin,
+      iter = config$burnin + config$samples
     )
     
     fc   <- forecast(model, newdata = test_data, type = "response")
