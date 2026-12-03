@@ -52,15 +52,15 @@ fit_mvgam_trait2 <- function(train_data, test_data, config) {
   # =========================================================================
   
   model_family <- if (is.null(config$family)) {
-    nb()
+    negbinomial()
   } else if (config$family == "poisson") {
     poisson()
   } else if (config$family == "nb") {
-    nb()
+    negbinomial()
   } else if (config$family == "gaussian") {
     gaussian()
   } else {
-    nb()
+    negbinomial()
   }
   
   
@@ -82,17 +82,14 @@ fit_mvgam_trait2 <- function(train_data, test_data, config) {
         s(body_size, bs = 're') +
         s(body_size, by = stress_index, bs = 're') +
         s(dry_days, trend, bs = 'sz', xt = list(bs = 'cr'), k = 4) +
-        s(breed_season_depth, trend, bs = 'sz', xt = list(bs = 'cr'), k = 4),
-      
-      trend_model = mvgam::AR(p = 1),
+        s(breed_season_depth, trend, bs = 'sz', xt = list(bs = 'cr'), k = 4) +
+        AR(p = 1),
       data = train_enriched,
       family = model_family,
-      chains = config$chains,
-      burnin = config$burnin,
-      samples = config$samples,
+      chains       = config$chains,
+      warmup       = config$burnin,
+      iter = config$burnin + config$samples,
       priors = prior(normal(0, 2), class = 'b'),
-      
-      noncentred = TRUE,
       control = list(adapt_delta = 0.99, max_treedepth = 12)
     )
     

@@ -99,7 +99,7 @@ fit_mvgam_ar_exog_plus <- function(train_data, test_data, config) {
   tryCatch({
     model <- mvgam(
       formula       = count ~ 1,
-      trend_formula = trend_form + AR(p=1),                  #need to figure out how to get AR(p=1)
+      trend_formula = trend_form,                  #need to figure out how to get AR(p=1)
       data          = train_data,
       family        = model_family,
       control      = list(adapt_delta = 0.99, max_treedepth = 12),
