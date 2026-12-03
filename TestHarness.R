@@ -24,9 +24,9 @@ source("evaluation.R")
 TEST_CONFIG <- list(
   spatial = list(
     level            = "subregion",
-    include_species  = "all",
+    include_species  = "top6",
     include_unknowns = FALSE,
-    forecast_totals  = FALSE,
+    forecast_totals  = TRUE,
     run_by_region    = TRUE,
     exclude_regions  = c("bigcypress", "coastal")
   ),

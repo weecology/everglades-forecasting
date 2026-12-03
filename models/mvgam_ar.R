@@ -6,15 +6,15 @@ fit_mvgam_ar <- function(train_data, test_data, config) {
   # =========================================================================
   
   model_family <- if (is.null(config$family)) {
-    nb()
+    negbinomial()
   } else if (config$family == "poisson") {
     poisson()
   } else if (config$family == "nb") {
-    nb()
+    negbinomial()
   } else if (config$family == "gaussian") {
     gaussian()
   } else {
-    nb()
+    negbinomial()
   }
   
   
@@ -51,15 +51,14 @@ fit_mvgam_ar <- function(train_data, test_data, config) {
       formula      = observation_formula,
       trend_formula = ~ s(breed_season_depth, bs = 'cr', k = 5) +
         s(dry_days,           bs = 'cr', k = 5) +
-        s(recession,          bs = 'cr', k = 5),
-      trend_model  = mvgam::AR(p = 1),
+        s(recession,          bs = 'cr', k = 5) +
+        AR(p = 1),
       data         = train_data,
       family       = model_family,
-      noncentred   = TRUE,
       control      = list(adapt_delta = 0.99, max_treedepth = 12),
       chains       = config$chains,
-      burnin       = config$burnin,
-      samples      = config$samples
+      warmup       = config$burnin,
+      iter = config$burnin + config$samples
     )
     
     fc   <- forecast(model, newdata = test_data, type = "response")

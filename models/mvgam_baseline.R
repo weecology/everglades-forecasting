@@ -2,18 +2,24 @@ fit_mvgam_baseline <- function(train_data, test_data, config) {
   cat("  Fitting baseline model...\n")
   
   model_family <- if (is.null(config$family) || is.na(config$family)) {
-    nb()  
+    negbinomial()  
   } else if (config$family == "poisson") {
     poisson()
   } else if (config$family == "nb") {
-    nb()
+    negbinomial()
   } else if (config$family == "gaussian") {
     gaussian()
   } else {
-    nb()
+    negbinomial()
   }
   
   n_series <- length(unique(as.character(train_data$series)))
+  
+  # After computing n_series, add this:
+  level <- attr(train_data, "spatial_level") %||% "unknown"
+  cat(glue::glue("    Spatial level: {level}\n"))
+  cat(glue::glue("    Series: {paste(sort(unique(as.character(train_data$series))), collapse = ', ')}\n"))
+  
   
   #this is doing it by subregions - need to check that it's not affecting the individual birds. 
   observation_formula <- if (n_series > 1L) {
@@ -42,9 +48,9 @@ fit_mvgam_baseline <- function(train_data, test_data, config) {
       family   = model_family,
       silent   = 2,
       control  = list(adapt_delta = 0.99, max_treedepth = 12),
-      chains   = config$chains,
-      burnin   = config$burnin,
-      samples  = config$samples
+      chains = config$chains,
+      warmup = config$burnin,
+      iter = config$burnin + config$samples
     )
 
     fc   <- forecast(model, newdata = test_data, type = "response")   

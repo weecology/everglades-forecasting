@@ -6,15 +6,15 @@ fit_mvgam_species_specific <- function(train_data, test_data, config) {
   # =========================================================================
   
   model_family <- if (is.null(config$family)) {
-    nb()
+    negbinomial()
   } else if (config$family == "poisson") {
     poisson()
   } else if (config$family == "nb") {
-    nb()
+    negbinomial()
   } else if (config$family == "gaussian") {
     gaussian()
   } else {
-    nb()
+    negbinomial()
   }
   
   # =========================================================================
@@ -70,15 +70,13 @@ fit_mvgam_species_specific <- function(train_data, test_data, config) {
   tryCatch({
     model <- mvgam(
       formula       = count ~ series,   # static — avoids "no terms component" error
-      trend_formula = trend_form,
-      trend_model   = mvgam::AR(p = 1),
-      noncentred    = TRUE,
-      control       = list(adapt_delta = 0.99, max_treedepth = 12),
+      trend_formula = trend_form, #need to figure out how to get AR(p=1)
       data          = train_data,
       family        = model_family,
-      chains        = config$chains,
-      burnin        = config$burnin,
-      samples       = config$samples
+      control      = list(adapt_delta = 0.99, max_treedepth = 12),
+      chains       = config$chains,
+      warmup       = config$burnin,
+      iter = config$burnin + config$samples
     )
     
     # ------------------------------------------------------------------

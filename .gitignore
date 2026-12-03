@@ -32,6 +32,8 @@ EvergladesWadingBird/
 WaterData/
 logs/
 presentation/ 
+random/
+SiteandMethods/
 
 # System files
 .DS_Store
