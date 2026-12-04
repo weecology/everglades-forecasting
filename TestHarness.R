@@ -27,7 +27,7 @@ TEST_CONFIG <- list(
     include_species  = "top6",
     include_unknowns = FALSE,
     forecast_totals  = TRUE,
-    run_by_region    = TRUE,
+    run_by_region    = FALSE,
     exclude_regions  = c("bigcypress", "coastal")
   ),
   
@@ -455,6 +455,391 @@ test_single_window <- function(model_names,
   invisible(result)
 }
 
+
+# =============================================================================
+# FIGURE TESTS
+# =============================================================================
+
+#' Test 1: Native mvgam forecast plots (PNG per series)
+#'
+#' Fits fresh, then calls save_native_mvgam_object and verifies output.
+#'
+#' @param model_name  Single model name e.g. "baseline"
+test_native_mvgam_plots <- function(model_name = "baseline") {
+  .sep()
+  cat(glue("TEST: Native mvgam plots | model: {model_name}\n"))
+  .sep()
+  
+  .make_run_dir(paste0("plots_native_", model_name))
+  .source_models("mvgam", model_name)
+  
+  data <- tibble::as_tibble(get_wading_bird_data(config = CONFIG, cache = TRUE))
+  min_year <- max(data$year) - 10L + 1L
+  data     <- dplyr::filter(data, year >= min_year)
+  
+  cat(glue("Data: {nrow(data)} rows | years {min(data$year)}-{max(data$year)}\n\n"))
+  
+  results <- fit_sliding_window(
+    data          = data,
+    make_forecast = make_mvgam_forecasts,
+    train_years   = CONFIG$train_years,
+    test_years    = CONFIG$test_years,
+    cv_windows    = CONFIG$cv_windows,
+    parallel      = FALSE,
+    framework     = "mvgam",
+    config        = CONFIG,
+    models_to_run = model_name,
+    use_ordinal   = FALSE
+  )
+  
+  # Locate saved forecast objects and test plotting on each
+  window_dirs <- list.dirs(
+    file.path(CONFIG$output_dir, "windows"),
+    recursive = FALSE,
+    full.names = TRUE
+  )
+  
+  plot_dir <- file.path(CONFIG$output_dir, "test_native_plots")
+  dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  n_success <- 0L
+  n_fail    <- 0L
+  
+  for (wd in window_dirs) {
+    fc_path <- file.path(wd, "mvgam", model_name, "forecast.rds")
+    if (!file.exists(fc_path)) next
+    
+    fc        <- readRDS(fc_path)
+    out_dir   <- file.path(plot_dir, basename(wd))
+    
+    result <- tryCatch({
+      save_native_mvgam_object(fc, out_dir)
+      manifest <- read.csv(file.path(out_dir, "manifest.csv"))
+      n_success <<- n_success + sum(manifest$success)
+      n_fail    <<- n_fail    + sum(!manifest$success)
+      manifest
+    }, error = function(e) {
+      cat(glue("  ✗ Window {basename(wd)}: {conditionMessage(e)}\n"))
+      n_fail <<- n_fail + 1L
+      NULL
+    })
+    
+    if (!is.null(result)) {
+      cat(glue(
+        "  ✓ Window {basename(wd)}: ",
+        "{sum(result$success)} PNG(s) written, ",
+        "{sum(!result$success)} failed\n"
+      ))
+      if (any(!result$success)) {
+        cat("    Failed series:\n")
+        print(result[!result$success, c("series", "error")])
+      }
+    }
+  }
+  
+  .sep2()
+  cat(glue("Total PNGs: {n_success} success, {n_fail} failed\n"))
+  cat(glue("Output: {plot_dir}\n"))
+  invisible(NULL)
+}
+
+#' Test 2: Skill and delta comparison plots (from run_all_scales.R)
+#'
+#' Fits two models at system and subregion level, builds skill/delta plots.
+#'
+#' @param model_name  Model to compare against baseline e.g. "ar"
+test_scale_comparison_plots <- function(model_name = "ar") {
+  .sep()
+  cat(glue("TEST: Scale comparison plots | model: {model_name}\n"))
+  .sep()
+  
+  .make_run_dir(paste0("plots_scale_", model_name))
+  .source_models("mvgam", model_name)
+  
+  plot_dir <- file.path(CONFIG$output_dir, "comparison_plots")
+  dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  scale_colors <- c(
+    system    = "#2166AC",
+    subregion = "#B2182B",
+    colony    = "#1B7837"
+  )
+  
+  metric_parts <- list()
+  
+  for (scale in c("system", "subregion")) {
+    cfg                 <- CONFIG
+    cfg$spatial$level   <- scale
+    assign("CONFIG", cfg, envir = .GlobalEnv)
+    
+    data <- tibble::as_tibble(get_wading_bird_data(config = cfg, cache = TRUE))
+    min_year <- max(data$year) - 10L + 1L
+    data     <- dplyr::filter(data, year >= min_year)
+    
+    # Mirror main.R's region handling
+    if (scale == "system") {
+      data <- dplyr::select(data, -dplyr::any_of("region"))
+    } else {
+      data$region <- as.character(data$region)
+    }
+    
+    
+    cat(glue("\nFitting {model_name} at {scale} scale...\n"))
+    
+    results <- fit_sliding_window(
+      data          = data,
+      make_forecast = make_mvgam_forecasts,
+      train_years   = CONFIG$train_years,
+      test_years    = CONFIG$test_years,
+      cv_windows    = CONFIG$cv_windows,
+      parallel      = FALSE,
+      framework     = "mvgam",
+      config        = cfg,
+      models_to_run = c("baseline", model_name),
+      use_ordinal   = FALSE
+    )
+    # --- diagnostics ---
+    cat(glue("  Metric columns: {paste(names(results$metrics), collapse = ', ')}\n"))
+    
+    metrics <- results$metrics
+    if (!nrow(metrics)) {
+      warning(glue("No metrics returned for {scale}"), call. = FALSE)
+      next
+    }
+    
+    skill_columns <- base::intersect(
+      c("crps_skill", "rmse_skill", "rps_skill"),
+      names(metrics)
+    )
+    
+    if (!length(skill_columns)) next
+    
+    metric_parts[[scale]] <- metrics |>
+      dplyr::filter(model == model_name) |>
+      dplyr::select(dplyr::any_of(c(
+        "model", "species", "region", "window", "test_start",
+        skill_columns
+      ))) |>
+      tidyr::pivot_longer(
+        cols      = dplyr::all_of(skill_columns),
+        names_to  = "metric",
+        values_to = "skill_score"
+      ) |>
+      dplyr::mutate(
+        scale        = .env$scale,
+        metric_label = dplyr::case_when(
+          metric == "crps_skill" ~ "CRPS Skill",
+          metric == "rmse_skill" ~ "RMSE Skill",
+          metric == "rps_skill"  ~ "RPS Skill",
+          TRUE ~ metric
+        )
+      )
+  }
+  
+  # Restore original CONFIG
+  assign("CONFIG", TEST_CONFIG, envir = .GlobalEnv)
+  
+  window_long <- dplyr::bind_rows(metric_parts)
+  
+  if (!nrow(window_long)) {
+    cat("⚠  No skill data to plot.\n")
+    return(invisible(NULL))
+  }
+  
+  geom_layer <- if (dplyr::n_distinct(window_long$test_start) > 1L) {
+    list(ggplot2::geom_line(), ggplot2::geom_point(size = 2))
+  } else {
+    list(ggplot2::geom_point(size = 3))
+  }
+  
+  
+  # --- Window skill by scale ---
+  p_skill <- ggplot2::ggplot(
+    window_long |> dplyr::filter(is.finite(skill_score)),
+    ggplot2::aes(x = test_start, y = skill_score,
+                 colour = scale, group = scale)
+  ) +
+    ggplot2::geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+    geom_layer +
+    ggplot2::facet_grid(species ~ metric_label, scales = "free_y") +
+    ggplot2::scale_colour_manual(values = scale_colors) +
+    ggplot2::theme_classic(base_size = 11) +
+    ggplot2::theme(legend.position = "bottom") +
+    ggplot2::labs(
+      title    = glue("{model_name} — skill by spatial scale"),
+      subtitle = "Skill vs baseline; dashed = no improvement",
+      x        = "Forecast start year",
+      y        = "Skill score",
+      colour   = "Scale"
+    )
+  
+  skill_file <- file.path(plot_dir, "window_skill_by_scale.png")
+  ggplot2::ggsave(
+    skill_file, p_skill,
+    width  = 12,
+    height = max(6, dplyr::n_distinct(window_long$species) * 2),
+    dpi    = 150
+  )
+  cat(glue("\n✓ Skill plot: {skill_file}\n"))
+  
+  # --- Delta plot (system minus subregion) ---
+  if (all(c("system", "subregion") %in% names(metric_parts))) {
+    keys <- c("species", "test_start", "metric", "metric_label")
+    
+    scale_means <- window_long |>
+      dplyr::filter(is.finite(skill_score)) |>
+      dplyr::group_by(dplyr::across(dplyr::all_of(c(keys, "scale")))) |>
+      dplyr::summarise(skill_score = mean(skill_score), .groups = "drop")
+    
+    cross_delta <- scale_means |>
+      tidyr::pivot_wider(
+        id_cols     = dplyr::all_of(keys),
+        names_from  = scale,
+        values_from = skill_score
+      ) |>
+      dplyr::filter(is.finite(system), is.finite(subregion)) |>
+      dplyr::mutate(delta_skill = system - subregion)
+    
+    if (nrow(cross_delta)) {
+      p_delta <- ggplot2::ggplot(
+        cross_delta,
+        ggplot2::aes(x = test_start, y = delta_skill,
+                     colour = metric_label, group = metric_label)
+      ) +
+        ggplot2::geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+        geom_layer +
+        ggplot2::facet_wrap(~species, scales = "free_y") +
+        ggplot2::theme_classic(base_size = 11) +
+        ggplot2::theme(legend.position = "bottom") +
+        ggplot2::labs(
+          title    = glue("{model_name} — system minus mean subregional skill"),
+          subtitle = "Positive: system better; negative: subregion better",
+          x        = "Forecast start year",
+          y        = "Skill difference",
+          colour   = "Metric"
+        )
+      
+      delta_file <- file.path(plot_dir, "window_delta_skill.png")
+      ggplot2::ggsave(delta_file, p_delta, width = 12, height = 8, dpi = 150)
+      cat(glue("✓ Delta plot: {delta_file}\n"))
+      
+      p_ecdf <- ggplot2::ggplot(
+        cross_delta,
+        ggplot2::aes(x = delta_skill, colour = metric_label)
+      ) +
+        ggplot2::stat_ecdf() +
+        ggplot2::geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+        ggplot2::facet_wrap(~metric_label, scales = "free_x") +
+        ggplot2::theme_classic(base_size = 11) +
+        ggplot2::theme(legend.position = "none") +
+        ggplot2::labs(
+          title = glue("{model_name} — distribution of scale skill differences"),
+          x     = "System minus subregional skill",
+          y     = "Empirical cumulative probability"
+        )
+      
+      ecdf_file <- file.path(plot_dir, "window_delta_ecdf.png")
+      ggplot2::ggsave(ecdf_file, p_ecdf, width = 10, height = 6, dpi = 150)
+      cat(glue("✓ ECDF plot: {ecdf_file}\n"))
+    }
+  }
+  
+  invisible(window_long)
+}
+
+#' Test 3: Combined forecast PDF
+#'
+#' Fits fresh and builds the combined PDF from the resulting forecast objects.
+#'
+#' @param model_name  Single model name e.g. "baseline"
+test_forecast_pdf <- function(model_name = "baseline") {
+  .sep()
+  cat(glue("TEST: Combined forecast PDF | model: {model_name}\n"))
+  .sep()
+  
+  if (!requireNamespace("pdftools", quietly = TRUE) ||
+      !requireNamespace("qpdf",     quietly = TRUE)) {
+    cat("⚠  pdftools and qpdf are required. Install with:\n")
+    cat("   install.packages(c('pdftools', 'qpdf'))\n")
+    return(invisible(NULL))
+  }
+  
+  .make_run_dir(paste0("plots_pdf_", model_name))
+  .source_models("mvgam", model_name)
+  
+  data <- tibble::as_tibble(get_wading_bird_data(config = CONFIG, cache = TRUE))
+  min_year <- max(data$year) - 10L + 1L
+  data     <- dplyr::filter(data, year >= min_year)
+  
+  cat(glue("Data: {nrow(data)} rows | years {min(data$year)}-{max(data$year)}\n\n"))
+  
+  fit_sliding_window(
+    data          = data,
+    make_forecast = make_mvgam_forecasts,
+    train_years   = CONFIG$train_years,
+    test_years    = CONFIG$test_years,
+    cv_windows    = CONFIG$cv_windows,
+    parallel      = FALSE,
+    framework     = "mvgam",
+    config        = CONFIG,
+    models_to_run = model_name,
+    use_ordinal   = FALSE
+  )
+  
+  cat("\nBuilding combined PDF...\n")
+  
+  manifest <- tryCatch(
+    build_combined_forecast_pdf(CONFIG$output_dir),
+    error = function(e) {
+      cat(glue("  ✗ PDF build failed: {conditionMessage(e)}\n"))
+      NULL
+    }
+  )
+  
+  if (!is.null(manifest)) {
+    pdf_file <- file.path(CONFIG$output_dir, "all_models_forecasts.pdf")
+    cat(glue("✓ PDF written: {pdf_file}\n"))
+    cat(glue("  Pages: {nrow(manifest)}\n"))
+    
+    failures_file <- file.path(CONFIG$output_dir, "forecast_pdf_failures.csv")
+    if (file.exists(failures_file)) {
+      failures <- read.csv(failures_file)
+      if (nrow(failures)) {
+        cat(glue("  ⚠  {nrow(failures)} fragment failure(s):\n"))
+        print(failures)
+      } else {
+        cat("  ✓ No fragment failures\n")
+      }
+    }
+  }
+  
+  invisible(manifest)
+}
+
+
+clear_data_cache <- function(level = NULL) {
+  pattern <- if (is.null(level)) {
+    "^data_.*\\.rds$"
+  } else {
+    paste0("^data_", level, "_.*\\.rds$")
+  }
+  
+  files <- list.files("cache", pattern = pattern, full.names = TRUE)
+  
+  if (!length(files)) {
+    cat("No matching cache files found.\n")
+    return(invisible(NULL))
+  }
+  
+  removed <- file.remove(files)
+  cat(sprintf("Removed %d / %d cache file(s):\n", sum(removed), length(files)))
+  cat(paste(" ", basename(files[removed]), collapse = "\n"), "\n")
+  invisible(files[removed])
+}
+
+
+
+
 # =============================================================================
 # EXAMPLE USAGE
 # =============================================================================
@@ -465,3 +850,6 @@ test_single_window <- function(model_names,
 # test_single_model(c("baseline", "ar"))
 # test_single_window(c("baseline", "ar"), train_start = 2010, test_start = 2015)
 # test_scoring("results/test_.../windows/.../mvgam/baseline/forecast.rds")
+# test_native_mvgam_plots("baseline")
+# test_scale_comparison_plots("ar")
+# test_forecast_pdf("baseline")
