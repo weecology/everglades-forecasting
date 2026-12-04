@@ -1397,3 +1397,17 @@ if (any(run_manifest$status == "failed")) {
     call. = FALSE
   )
 }
+
+
+# =============================================================================
+# ZIP results folder if on HiPerGator blue
+# =============================================================================
+on_hipergator <- dir.exists("/blue/ewhite")
+if (on_hipergator) {
+  zip_path <- paste0(scale_run_folder, ".zip")
+  cat("\n📦 Zipping results folder...\n")
+  zip(zipfile = zip_path, files = scale_run_folder)
+  cat(glue("  ✓ Zipped: {zip_path}\n"))
+  unlink(scale_run_folder, recursive = TRUE)
+  cat(glue("  ✓ Removed original folder: {scale_run_folder}\n"))
+}
