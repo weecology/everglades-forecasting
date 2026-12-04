@@ -12,7 +12,7 @@
 #SBATCH --mail-user=alexanderblochel@ufl.edu
 
 echo "INFO: [$(date "+%Y-%m-%d %H:%M:%S")] Starting forecast job on $(hostname)"
-mkdir -p /blue/ewhite/alexanderblochel/logs
+mkdir -p /blue/ewhite/alexanderblochel/everglades-forecasting/logs
 
 # --- Environment ---
 source /etc/profile.d/modules.sh || exit 1
