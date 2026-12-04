@@ -627,7 +627,8 @@ save_skill_batch <- function(df, framework, results_dir, batch, total_batches) {
     
     ggplot2::ggsave(
       file.path(results_dir, plot_batch_filename(stem, batch, total_batches)),
-      plot = p, width = 12, height = 7, dpi = 150
+      plot = p, width = 12, height = 7, dpi = 150,
+      device = grDevices::png, type = "cairo"
     )
     
     rm(p, part)
@@ -656,7 +657,8 @@ save_skill_batch <- function(df, framework, results_dir, batch, total_batches) {
       results_dir,
       plot_batch_filename(paste0(framework, "_all_skills_over_time"), batch, total_batches)
     ),
-    plot = p, width = 12, height = 10, dpi = 150
+    plot = p, width = 12, height = 10, dpi = 150,
+    device = grDevices::png, type = "cairo"
   )
   
   rm(p)
@@ -685,7 +687,8 @@ save_skill_batch <- function(df, framework, results_dir, batch, total_batches) {
       results_dir,
       plot_batch_filename(paste0(framework, "_best_model_counts"), batch, total_batches)
     ),
-    plot = p, width = 12, height = 7, dpi = 150
+    plot = p, width = 12, height = 7, dpi = 150,
+    device = grDevices::png, type = "cairo"
   )
   
   invisible(NULL)

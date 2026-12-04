@@ -598,6 +598,7 @@ for (model_key in names(models_to_test)) {
     cfg$spatial$level <- scale
     cfg$spatial$run_by_region <- RUN_BY_REGION && scale != "system"
     cfg$model_key <- model_key
+    cfg$plots$enabled <- FALSE
     
     cfg$models$mvgam <- character()
     cfg$models$fable <- character()
