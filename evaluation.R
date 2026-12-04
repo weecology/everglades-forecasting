@@ -87,7 +87,9 @@ safe_skill <- function(value, baseline) {
 }
 
 evaluation_keys <- function(df) {
-  c("species", intersect("region", names(df)))
+  has_region <- "region" %in% names(df) && 
+    any(!is.na(df[["region"]]))
+  c("species", if (has_region) "region")
 }
 
 assert_unique_rows <- function(df, keys, label) {
@@ -370,8 +372,12 @@ fit_sliding_window <- function(data,
     message("Windows are sequential to limit peak memory.")
   }
   
-  regions <- unique(as.character(data$region))
-  regions <- regions[!is.na(regions)]
+  regions <- if ("region" %in% names(data)) {
+    r <- unique(as.character(data$region))
+    r[!is.na(r)]
+  } else {
+    character(0)
+  }
   
   location <- if (length(regions) == 1L) {
     regions
@@ -626,6 +632,8 @@ prepare_mvgam_data <- function(train_data, test_data) {
   train <- tibble::as_tibble(train_data)
   test  <- tibble::as_tibble(test_data)
   keys  <- evaluation_keys(train)
+  
+  cat(glue::glue("  [prepare_mvgam_data] keys: {paste(keys, collapse = ', ')}\n")) 
   
   for (df in list(train, test)) {
     if (!all(c(keys, "year", "count") %in% names(df))) {

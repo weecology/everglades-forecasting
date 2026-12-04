@@ -129,7 +129,7 @@ get_data_water <- function(
 # MAIN DATA LOADING
 # =============================================================================
 
-get_wading_bird_data <- function(config, path = ".", cache = TRUE) {
+get_wading_bird_data <- function(config, path = ".", cache = FALSE) {
   
   level        <- config$spatial$level
   fill_missing <- config$spatial$fill_missing         %||% TRUE
