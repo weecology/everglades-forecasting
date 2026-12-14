@@ -43,7 +43,7 @@ default:
     include_regions: []
     exclude_colonies: []
     include_colonies: []
-    run_by_region: false            # true = separate model per region (slow)
+    run_by_region: true            # true = separate model per region (slow)
 
   # ---------------------------------------------------------------------------
   # Models
@@ -56,10 +56,10 @@ default:
       - baseline
       - ar
       - ar_exog
-      - ar_exog_plus
-      - species_specific
-      - trait
-      - trait2
+      # - ar_exog_plus
+      # - species_specific
+      # - trait
+      # - trait2
     fable:
       - baseline
       - arima
@@ -67,8 +67,8 @@ default:
       - arima_exog
       - gam
 
-  run_mvgam: false
-  run_fable: true
+  run_mvgam: true
+  run_fable: false
 
   # ---------------------------------------------------------------------------
   # MCMC (mvgam / Stan)
@@ -703,3 +703,4 @@ stl_water_only:
 # =============================================================================
 # END OF CONFIGURATION
 # =============================================================================
+
