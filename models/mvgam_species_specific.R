@@ -1,122 +1,71 @@
-fit_mvgam_species_specific <- function(train_data, test_data, config) {
-  cat("  Fitting species-specific model...\n")
+# =============================================================================
+# mvgam_species_specific.R
+#
+# Shared population-level smooths of water covariates plus species-specific
+# deviations, with an AR(1) latent process.
+#
+# mvgam 2.0 changes applied (per developer feedback):
+#   - bquote() wrapped in eval()
+#   - bs = 'sz' replaced with bs = 'fs' + lv_axis() (brms cannot fit 'sz')
+#   - AR(p = 1) added as a term
+#
+# Note on bs = 'fs' vs 'sz':
+#   'sz' constrains species deviations to sum to zero (sum-to-zero penalty).
+#   'fs' shrinks each species' deviation towards zero independently.
+#   The practical difference is small when species effects are modest, but
+#   'fs' does not enforce exact sum-to-zero across species.
+# =============================================================================
+
+fit_mvgam_species_specific <- function(train, test, config) {
+  family <- switch(
+    config$family %||% "nb",
+    nb = mvgam::negbinomial(),
+    gaussian = gaussian(),
+    stop("Unsupported family: ", config$family)
+  )
   
-  # =========================================================================
-  # FAMILY
-  # =========================================================================
+  k_depth <- max(4L, config$k_depth %||% 5L)
+  k_sz    <- max(3L, config$k_sz    %||% 3L)
   
-  model_family <- if (is.null(config$family)) {
-    negbinomial()
-  } else if (config$family == "poisson") {
-    poisson()
-  } else if (config$family == "nb") {
-    negbinomial()
-  } else if (config$family == "gaussian") {
-    gaussian()
-  } else {
-    negbinomial()
-  }
+  # eval() required: bquote() alone returns a call, which mvgam 2.0 refuses.
+  # lv_axis() is the mvgam 2.0 name for the species axis in trend smooths.
+  # bs = 'fs' replaces bs = 'sz'; see note above.
+  trend_form <- eval(bquote(~
+                              s(breed_season_depth, bs = "cr", k = .(k_depth)) +
+                              s(dry_days,           bs = "cr", k = .(k_depth)) +
+                              s(breed_season_depth, lv_axis(),
+                                bs = "fs", xt = list(bs = "cr"), k = .(k_sz)) +
+                              s(dry_days, lv_axis(),
+                                bs = "fs", xt = list(bs = "cr"), k = .(k_sz)) +
+                              AR(p = 1)
+  ))
   
-  # =========================================================================
-  # GUARD: ensure series factor levels are consistent
-  # =========================================================================
+  model <- mvgam::mvgam(
+    formula       = count ~ series,
+    trend_formula = trend_form,
+    data          = train,
+    newdata       = test,
+    family        = family,
+    chains        = config$chains        %||% 4L,
+    iter          = (config$burnin       %||% 1000L) +
+      (config$samples      %||% 1000L),
+    warmup        = config$burnin        %||% 1000L,
+    control       = list(
+      adapt_delta   = config$adapt_delta   %||% 0.99,
+      max_treedepth = config$max_treedepth %||% 12L
+    ),
+    silent        = 2
+  )
   
-  if (!is.null(train_data$series) && !is.null(test_data$series)) {
-    all_levels <- union(levels(train_data$series), levels(test_data$series))
-    train_data$series <- factor(train_data$series, levels = all_levels)
-    test_data$series  <- factor(test_data$series,  levels = all_levels)
-  }
-  
-  # =========================================================================
-  # ADAPTIVE KNOTS
-  # =========================================================================
-  
-  safe_k <- function(var, k_desired, k_min = 3) {
-    n_unique <- length(unique(train_data[[var]]))
-    max(k_min, min(k_desired, n_unique - 1))
-  }
-  
-  n_series <- length(unique(train_data$series))
-  k_depth  <- safe_k("breed_season_depth", 5)
-  k_dry    <- safe_k("dry_days", 5)
-  
-  cat(glue::glue("    Adaptive k: depth={k_depth}, dry={k_dry}, n_series={n_series}\n"))
-  
-  # =========================================================================
-  # BUILD TREND FORMULA via bquote() — observation formula stays static
-  # =========================================================================
-  
-  trend_form <- if (n_series >= 4) {
-    k_sz <- max(3, min(4, n_series - 1, k_depth - 1, k_dry - 1))
-    cat(glue::glue("    Using sz smooths, k_sz={k_sz}\n"))
-    bquote(~
-             s(breed_season_depth, bs = 'cr', k = .(k_depth)) +
-             s(dry_days,           bs = 'cr', k = .(k_dry)) +
-             s(breed_season_depth, trend, bs = 'sz', xt = list(bs = 'cr'), k = .(k_sz)) +
-             s(dry_days,           trend, bs = 'sz', xt = list(bs = 'cr'), k = .(k_sz))
-    )
-  } else {
-    cat(glue::glue("    Using shared smooths only in trend_formula (n_series={n_series})\n"))
-    bquote(~
-             s(breed_season_depth, bs = 'cr', k = .(k_depth)) +
-             s(dry_days,           bs = 'cr', k = .(k_dry))
-    )
-  }
-  
-  # =========================================================================
-  # FIT
-  # =========================================================================
-  
-  tryCatch({
-    model <- mvgam(
-      formula       = count ~ series,   # static — avoids "no terms component" error
-      trend_formula = trend_form, #need to figure out how to get AR(p=1)
-      data          = train_data,
-      family        = model_family,
-      control      = list(adapt_delta = 0.99, max_treedepth = 12),
-      chains       = config$chains,
-      warmup       = config$burnin,
-      iter = config$burnin + config$samples
-    )
-    
-    # ------------------------------------------------------------------
-    # GUARD: forecast() can return non-conformable matrices when
-    # n_test_timepoints == 1.  Pad test_data with a duplicate row so
-    # the posterior draw matrix is always [n_samples × ≥2], then drop
-    # the extra timepoint from the forecast object afterwards.
-    # ------------------------------------------------------------------
-    n_test_times <- length(unique(test_data$time))
-    
-    if (n_test_times == 1) {
-      # Duplicate every row with time + 1 so mvgam sees 2 timepoints
-      pad <- test_data
-      pad$time  <- pad$time  + 1L
-      pad$count <- NA_real_
-      test_data_fc <- rbind(test_data, pad)
-    } else {
-      test_data_fc <- test_data
+  fc   <- mvgam::forecast(model, newdata = test)
+  crps <- tryCatch(
+    extract_crps_mvgam(fc, "species_specific"),
+    error = function(e) {
+      warning("CRPS extraction failed for species_specific: ",
+              conditionMessage(e), call. = FALSE)
+      tibble::tibble()
     }
-    
-    fc_full <- forecast(model, newdata = test_data_fc)
-    
-    # Trim back to the real test timepoints if we padded
-    if (n_test_times == 1) {
-      real_times <- unique(test_data$time)
-      fc_full$forecasts <- lapply(fc_full$forecasts, function(m) {
-        if (is.matrix(m)) m[, 1, drop = FALSE] else m
-      })
-      fc_full$test_observations <- lapply(fc_full$test_observations, function(v) v[1])
-    }
-    
-    fc   <- fc_full
-    crps <- extract_crps_mvgam(fc, model_name = "species_specific")
-    
-    return(list(fc = fc, crps = crps))
-    
-  }, error = function(e) {
-    cat("  ✗ Species-specific model failed\n")
-    cat(glue::glue("    Error: {e$message}\n"))
-    warning("Species-specific model failed: ", e$message)
-    return(NULL)
-  })
+  )
+  
+  list(fc = fc, crps = crps)
 }
