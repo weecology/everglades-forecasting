@@ -26,7 +26,7 @@ library(dplyr)
 library(tidyr)
 library(distributional)
 
-source("new_structure/utils.R")
+source("utils.R")
 
 # Source model files from models/ directory.
 # pipeline.R also sources these explicitly; the loop here ensures fit.R

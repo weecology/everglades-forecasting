@@ -86,7 +86,7 @@ install_one_package <- function(pkg) {
 }
 
 install_packages <- function() {
-  # Packages required by the `new_structure/` code base
+  # Packages required by the code base
   packages <- c(
     # Core data handling
     "digest", "dplyr", "tidyr", "readr", "tsibble", "zoo",
@@ -103,10 +103,10 @@ install_packages <- function() {
     # Conflict handling (used via conflicted::)
     "conflicted",
 
-    # Spatial & units (required by some models, though not directly used in new_structure)
+    # Spatial & units (required by some models, though not directly used 
     "units", "sf", "stars", "terra",
 
-    # GitHub packages used elsewhere but may be needed for full functionality
+    # GitHub packages used 
     "edenR", "wader"
   )
   

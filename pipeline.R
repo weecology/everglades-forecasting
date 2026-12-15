@@ -4,11 +4,11 @@
 
 library(dplyr)
 
-source("new_structure/utils.R")
-source("new_structure/data.R")
-source("new_structure/fit.R")
-source("new_structure/evaluate.R")
-source("new_structure/report.R")
+source("utils.R")
+source("data.R")
+source("fit.R")
+source("evaluate.R")
+source("report.R")
 
 run_forecasting_pipeline <- function(profile     = NULL,
                                      base_path   = "results",
