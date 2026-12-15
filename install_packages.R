@@ -86,24 +86,28 @@ install_one_package <- function(pkg) {
 }
 
 install_packages <- function() {
+  # Packages required by the `new_structure/` code base
   packages <- c(
-    # Core data
+    # Core data handling
     "digest", "dplyr", "tidyr", "readr", "tsibble", "zoo",
+    "tibble",
     
     # Visualization
-    "ggplot2", "patchwork", "stringr", "glue", "ggExtra", "ggside", "pdftools",
-    
+    "ggplot2",
     # Modeling
-    "mvgam", "distributional", "verification", "fable", "feasts",
+    "mvgam", "distributional", "fable", "fable.gam", "feasts",
     
-    # Parallel
-    "future", "furrr", "progressr",
+    # Parallel / utilities
+    "future", "furrr", "progressr", "glue",
     
-    # Configuration and utilities
-    "config", "conflicted", "remotes", "fs", "devtools",
-    
-    # Spatial
-    "units", "sf", "stars", "terra"
+    # Conflict handling (used via conflicted::)
+    "conflicted",
+
+    # Spatial & units (required by some models, though not directly used in new_structure)
+    "units", "sf", "stars", "terra",
+
+    # GitHub packages used elsewhere but may be needed for full functionality
+    "edenR", "wader"
   )
   
   for (package in packages) {
