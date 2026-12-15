@@ -299,7 +299,7 @@ run_all_scales <- function(
     exclude_regions = c("bigcypress", "coastal"),
     run_by_region   = FALSE,
     base_path       = "results",
-    comparison_dir  = NULL,
+    parent_dir_name = NULL,
     seed            = NULL
 ) {
   valid_scales <- c("system", "subregion", "colony")
@@ -405,7 +405,41 @@ run_all_scales <- function(
   
   cat("Calendar ranges match.\n\n")
   
-  # Run scales sequentially
+  # ---------------------------------------------------------------------------
+  # CREATE DETAILED PARENT DIRECTORY
+  # ---------------------------------------------------------------------------
+  if (is.null(parent_dir_name)) {
+    scales_str  <- paste(scales, collapse = "-")
+    species_str <- if (forecast_totals) "total" else paste(include_species, collapse = "-")
+    
+    all_active_models <- unique(c(cfg$models$mvgam, cfg$models$fable))
+    all_active_models <- all_active_models[all_active_models != ""]
+    models_str <- if (length(all_active_models)) paste(all_active_models, collapse = "_") else "baseline"
+    
+    win_str  <- cv_windows %||% 0L
+    horiz_str <- horizon
+    stamp    <- format(Sys.time(), "%Y%m%d-%H%M%S")
+    
+    parent_dir_name <- sprintf(
+      "scale_comparison_%s_%s_%s_%sw_%sh_%s",
+      disk_safe_name(scales_str),
+      disk_safe_name(species_str),
+      disk_safe_name(models_str),
+      win_str,
+      horiz_str,
+      stamp
+    )
+  }
+  
+  master_run_dir <- file.path(base_path, parent_dir_name)
+  disk_create_dir(master_run_dir)
+  saveRDS(cfg, file.path(master_run_dir, "master_config.rds"))
+  
+  cat("Master multi-scale folder created:", master_run_dir, "\n\n")
+  
+  # ---------------------------------------------------------------------------
+  # Run scales into the parent folder
+  # ---------------------------------------------------------------------------
   run_dirs        <- character(length(scales))
   names(run_dirs) <- scales
   run_records     <- list()
@@ -424,7 +458,7 @@ run_all_scales <- function(
     completed <- tryCatch({
       result <- run_forecasting_pipeline(
         profile   = profile,
-        base_path = base_path,
+        base_path = master_run_dir,
         config    = scale_cfg
       )
       
@@ -442,9 +476,8 @@ run_all_scales <- function(
       cat(sprintf("  Completed in %.0f seconds. Saved: %s\n\n", elapsed, run_dirs[[scale]]))
     } else {
       cat(sprintf("  FAILED: %s\n\n", failure))
-      disk_create_dir(base_path)
       writeLines(c(paste("Scale:", scale), paste("Error:", failure)),
-                 file.path(base_path, paste0("FAILED_", scale, ".txt")))
+                 file.path(master_run_dir, paste0("FAILED_", scale, ".txt")))
     }
     
     run_records[[scale]] <- tibble::tibble(
@@ -459,20 +492,22 @@ run_all_scales <- function(
   }
   
   run_manifest <- dplyr::bind_rows(run_records)
+  utils::write.csv(run_manifest, file.path(master_run_dir, "scale_run_manifest.csv"), row.names = FALSE)
+  
   completed_dirs <- run_dirs[run_dirs != ""]
   
   if (length(completed_dirs) < 2L) {
     warning("Fewer than two scales completed; skipping comparison generation.", call. = FALSE)
-    return(invisible(list(run_dirs = run_dirs, run_manifest = run_manifest, comparison = NULL)))
+    return(invisible(list(
+      master_dir   = master_run_dir,
+      run_dirs     = run_dirs,
+      run_manifest = run_manifest,
+      comparison   = NULL
+    )))
   }
   
-  if (is.null(comparison_dir)) {
-    comparison_dir <- file.path(
-      base_path,
-      paste0("scale_comparison_", paste(names(completed_dirs), collapse = "_"), "_",
-             format(Sys.time(), "%Y%m%d-%H%M%S"))
-    )
-  }
+  # Comparison plots go into a dedicated subfolder inside the master directory
+  comparison_dir <- file.path(master_run_dir, "comparison")
   
   cat("=== Generating scale comparison figures ===\n")
   cat("Output:", comparison_dir, "\n\n")
@@ -485,7 +520,15 @@ run_all_scales <- function(
     }
   )
   
+  cat("\n=== Multi-scale run complete ===\n")
+  cat("Master directory:", master_run_dir, "\n")
+  for (scale in names(run_dirs)) {
+    cat(sprintf("  %-12s: %s\n", scale, run_dirs[[scale]]))
+  }
+  cat("Comparison output:", comparison_dir, "\n")
+  
   invisible(list(
+    master_dir     = master_run_dir,
     run_dirs       = run_dirs,
     run_manifest   = run_manifest,
     comparison_dir = comparison_dir,
