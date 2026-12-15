@@ -1171,7 +1171,7 @@ compare_scales <- function(
   
   for (scale in c("system", "subregion")) {
     if (!scale %in% names(cross_delta)) {
-      cross_delta[[scale]] <- rep(NA_real_, nrow(cross_delta))
+      cross_delta[[sc]] <- rep(NA_real_, nrow(cross_delta))
     }
   }
   
