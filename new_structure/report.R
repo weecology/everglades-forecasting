@@ -7,25 +7,12 @@
 # Single-run entry point:
 #   generate_plots(results, config, results_dir)
 #
-# Cross-scale entry point, after both runs finish:
+# Cross-scale entry point:
 #   compare_scales(
-#     c(system = "results/system_run", subregion = "results/subregion_run"),
+#     run_dirs = c(system = "...", subregion = "..."),
 #     output_dir = "results/scale_comparison"
 #   )
 # =============================================================================
-# Run from the project root. Source utils.R before this file.
-# Raw forecast .rds files are retained.
-#
-# Single-run entry point:
-#   generate_plots(results, config, results_dir)
-#
-# Cross-scale entry point, after both runs finish:
-#   compare_scales(
-#     c(system = "results/system_run", subregion = "results/subregion_run"),
-#     output_dir = "results/scale_comparison"
-#   )
-# =============================================================================
-
 
 library(dplyr)
 library(tidyr)
@@ -61,8 +48,6 @@ report_batch_name <- function(stem, batch, total) {
 report_save_png <- function(plot, filename, width = 12, height = 7, dpi = 150) {
   disk_create_dir(dirname(filename))
   
-  # The old plots used cairo. Fall back on platforms where cairo PNG
-  # is unavailable, rather than dropping the figure.
   if (isTRUE(capabilities("cairo"))) {
     ggplot2::ggsave(
       filename, plot = plot, width = width, height = height,
@@ -137,8 +122,7 @@ create_results_dir <- function(config, base_path = "results") {
     models <- c("baseline", models[models != "baseline"])
   }
   
-  model_label <- if (length(models)) paste(models, collapse = "_")
-  else "baseline"
+  model_label <- if (length(models)) paste(models, collapse = "_") else "baseline"
   
   windows <- config$cv_windows %||% config$windows %||% 0L
   horizon <- config$test_years %||% config$forecast_horizon %||% 2L
@@ -165,7 +149,7 @@ create_results_dir <- function(config, base_path = "results") {
 }
 
 # -----------------------------------------------------------------------------
-# SKILL FIGURES: old plotting.R layout and filenames
+# SKILL FIGURES
 # -----------------------------------------------------------------------------
 
 skill_plot_theme <- function() {
@@ -210,14 +194,15 @@ prepare_skill_plot_data <- function(metrics, framework) {
       names_to = "metric",
       values_to = "skill"
     ) |>
-    dplyr::filter(is.finite(skill), !is.na(test_start))
+    dplyr::filter(is.finite(skill), !is.na(test_start)) |>
+    dplyr::mutate(skill = pmax(skill, -1)) # Lower-tail winsorizing at -1
 }
 
 save_skill_batch <- function(df, framework, results_dir, batch, total) {
   labels <- c(
     crps_skill = "CRPS Skill",
     rmse_skill = "RMSE Skill",
-    rps_skill = "RPS Skill"
+    rps_skill  = "RPS Skill"
   )
   
   for (metric_name in unique(df$metric)) {
@@ -272,7 +257,7 @@ save_skill_batch <- function(df, framework, results_dir, batch, total) {
       ~metric_label + plot_series, scales = "free_y", ncol = 3
     ) +
     ggplot2::labs(
-      title = paste("Baseline-relative skill -", framework),
+      title = paste("Baseline-relative skill (capped at -1) -", framework),
       x = "Test Start Year", y = "Skill", colour = "Model"
     ) +
     skill_plot_theme()
@@ -592,7 +577,7 @@ plot_fable_windows <- function(
 }
 
 # -----------------------------------------------------------------------------
-# COMBINED PDF: one fragment per saved object; mvgam and fable supported
+# COMBINED PDF
 # -----------------------------------------------------------------------------
 
 report_pdf_metadata <- function(filename, root) {
@@ -870,7 +855,6 @@ build_combined_forecast_pdf <- function(
   
   final <- file.path(root, "all_models_forecasts.pdf")
   
-  # Preserve a pre-existing PDF instead of replacing it.
   if (file.exists(final)) {
     final <- file.path(
       root,
@@ -975,31 +959,24 @@ generate_plots <- function(results, config, results_dir) {
 
 # -----------------------------------------------------------------------------
 # CROSS-SCALE FIGURES FROM ALREADY-SAVED RUNS
-#
-# Scale delta = system skill - mean subregional skill.
-# This is NOT skill from an aggregated regional predictive distribution.
 # -----------------------------------------------------------------------------
 
 report_read_run <- function(path) {
   filename <- file.path(path, "forecast_results.rds")
-  
   if (!file.exists(filename)) {
     stop("No forecast_results.rds in: ", path)
   }
-  
   readRDS(filename)
 }
 
 compare_scales <- function(
     run_dirs,
-    output_dir = "results/scale_comparison"
+    output_dir      = "results/scale_comparison",
+    forecast_totals = FALSE
 ) {
   if (is.null(names(run_dirs)) ||
       !all(c("system", "subregion") %in% names(run_dirs))) {
-    stop(
-      "Supply named paths including system and subregion, ",
-      "e.g. c(system = '...', subregion = '...')."
-    )
+    stop("Supply named paths including system and subregion, e.g. c(system = '...', subregion = '...').")
   }
   
   disk_create_dir(output_dir)
@@ -1008,49 +985,48 @@ compare_scales <- function(
   metric_labels <- c(
     crps_skill = "CRPS Skill",
     rmse_skill = "RMSE Skill",
-    rps_skill = "RPS Skill"
+    rps_skill  = "RPS Skill"
   )
   
-  for (scale in names(run_dirs)) {
-    saved <- report_read_run(run_dirs[[scale]])
+  for (sc in names(run_dirs)) {
+    saved <- report_read_run(run_dirs[[sc]])
     
     for (framework in c("mvgam", "fable")) {
       metrics <- saved[[framework]]$metrics
       if (!report_has_rows(metrics)) next
       
       model_col <- report_model_column(metrics, framework)
-      required <- c("species", "test_start")
+      required  <- c("species", "test_start")
       if (!all(required %in% names(metrics))) {
-        stop("Missing scale-comparison columns in ", run_dirs[[scale]])
+        stop("Missing scale-comparison columns in ", run_dirs[[sc]])
       }
       
       skill_cols <- intersect(names(metric_labels), names(metrics))
       if (!length(skill_cols)) next
-          
-          df <- tibble::as_tibble(metrics)
-          
-          df$model <- as.character(df[[model_col]])
-          
-          part <- df |>
-            dplyr::filter(model != "baseline") |>
-            dplyr::select(
-              model, species, test_start,
-              dplyr::any_of(c("region", ".type")),
-              dplyr::all_of(skill_cols)
-            ) |>
-            tidyr::pivot_longer(
-              cols = dplyr::all_of(skill_cols),
-              names_to = "metric",
-              values_to = "skill_score"
-            ) |>
-            dplyr::mutate(
-              scale = .env$scale,
-              framework = .env$framework,
-              model_key = paste(framework, model, sep = "_"),
-              metric_label = unname(metric_labels[metric])
-            )
-          
-          metric_parts[[length(metric_parts) + 1L]] <- part
+      
+      df <- tibble::as_tibble(metrics)
+      df$model <- as.character(df[[model_col]])
+      
+      part <- df |>
+        dplyr::filter(model != "baseline") |>
+        dplyr::select(
+          model, species, test_start,
+          dplyr::any_of(c("region", ".type", "window")),
+          dplyr::all_of(skill_cols)
+        ) |>
+        tidyr::pivot_longer(
+          cols      = dplyr::all_of(skill_cols),
+          names_to  = "metric",
+          values_to = "skill_score"
+        ) |>
+        dplyr::mutate(
+          scale        = sc,
+          framework    = framework,
+          model_key    = paste(framework, model, sep = "_"),
+          metric_label = unname(metric_labels[metric])
+        )
+      
+      metric_parts[[length(metric_parts) + 1L]] <- part
     }
   }
   
@@ -1060,267 +1036,343 @@ compare_scales <- function(
   
   raw <- dplyr::bind_rows(metric_parts)
   
-  # Preserve non-finite values in the raw export, as in run_all_scales.R.
+  # Write out raw unclipped data
   utils::write.csv(
     raw, file.path(output_dir, "window_skill_all_scales.csv"),
     row.names = FALSE
   )
   
-  # Filter finite rows and apply lower-tail winsorizing at -1
-  finite <- dplyr::filter(
-    raw, is.finite(skill_score), !is.na(test_start)
-  ) |>
-    dplyr::mutate(skill_score = pmax(skill_score, -1))
+  # Lower-tail winsorizing at -1
+  window_long <- raw |>
+    dplyr::filter(is.finite(skill_score), !is.na(test_start)) |>
+    dplyr::mutate(
+      skill_score       = pmax(skill_score, -1),
+      window_start_year = test_start,
+      entity            = if (isTRUE(forecast_totals) || !"species" %in% names(raw)) "Total" else species
+    )
   
-  if (!nrow(finite)) stop("No finite skill values for comparison.")
+  if (!nrow(window_long)) stop("No finite skill values for comparison.")
   
-  group_keys <- c(
-    "model_key", "framework", "species", "test_start",
-    "metric", "metric_label", "scale",
-    intersect(".type", names(finite))
-  )
-  
-  scale_means <- finite |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(group_keys))) |>
+  # Aggregated summary
+  overall_summary <- window_long |>
+    dplyr::group_by(model_key, scale, metric) |>
     dplyr::summarise(
-      skill_score = mean(skill_score),
-      n_metric_rows = dplyr::n(),
-      .groups = "drop"
-    )
-  
-  utils::write.csv(
-    scale_means,
-    file.path(output_dir, "window_skill_scale_means.csv"),
-    row.names = FALSE
-  )
-  
-  summary_table <- scale_means |>
-    dplyr::group_by(model_key, framework, scale, metric) |>
-    dplyr::summarise(
-      mean_skill = mean(skill_score),
-      median_skill = stats::median(skill_score),
-      n_window_rows = dplyr::n(),
-      .groups = "drop"
-    )
-  
-  utils::write.csv(
-    summary_table,
-    file.path(output_dir, "all_models_summary.csv"),
-    row.names = FALSE
-  )
-  
-  colours <- c(
-    system = "#2166AC",
-    subregion = "#B2182B",
-    colony = "#1B7837"
-  )
-  
-  for (key in unique(scale_means$model_key)) {
-    part <- dplyr::filter(
-      scale_means, model_key == .env$key
-    )
-    model_dir <- file.path(output_dir, disk_safe_name(key))
-    disk_create_dir(model_dir)
-    
-    p <- ggplot2::ggplot(
-      part,
-      ggplot2::aes(
-        x = test_start, y = skill_score,
-        colour = scale, group = scale
-      )
-    ) +
-      ggplot2::geom_hline(
-        yintercept = 0, linetype = "dashed", colour = "grey50"
-      ) +
-      ggplot2::geom_line() +
-      ggplot2::geom_point(size = 2) +
-      ggplot2::facet_grid(
-        species ~ metric_label, scales = "free_y"
-      ) +
-      ggplot2::scale_colour_manual(values = colours) +
-      ggplot2::theme_classic(base_size = 11) +
-      ggplot2::theme(legend.position = "bottom") +
-      ggplot2::labs(
-        title = paste(key, "— skill by spatial scale"),
-        subtitle = "Spatial-scale points are means of available regional metric rows",
-        x = "Forecast start year",
-        y = "Skill versus baseline",
-        colour = "Scale"
-      )
-    
-    report_attempt(
-      paste(key, "scale plot"),
-      report_save_png(
-        p, file.path(model_dir, "window_skill_by_scale.png"),
-        height = max(6, dplyr::n_distinct(part$species) * 2),
-        dpi = 200
-      )
-    )
-  }
-  
-  delta_keys <- setdiff(group_keys, "scale")
-  
-  cross_delta <- scale_means |>
-    dplyr::filter(scale %in% c("system", "subregion")) |>
-    dplyr::select(
-      dplyr::all_of(delta_keys), scale, skill_score
+      mean_skill   = mean(skill_score, na.rm = TRUE),
+      median_skill = stats::median(skill_score, na.rm = TRUE),
+      n            = dplyr::n(),
+      .groups      = "drop"
     ) |>
-    tidyr::pivot_wider(
-      id_cols = dplyr::all_of(delta_keys),
-      names_from = scale,
-      values_from = skill_score
-    )
+    dplyr::mutate(dplyr::across(c(mean_skill, median_skill), ~ round(.x, 3)))
   
-  for (scale in c("system", "subregion")) {
-    if (!scale %in% names(cross_delta)) {
-      cross_delta[[sc]] <- rep(NA_real_, nrow(cross_delta))
+  utils::write.csv(
+    overall_summary, file.path(output_dir, "all_models_summary.csv"),
+    row.names = FALSE
+  )
+  
+  # ---------------------------------------------------------------------------
+  # 1. PER-MODEL: WINDOW SKILL & DELTA PLOTS
+  # ---------------------------------------------------------------------------
+  scale_colors <- c(
+    system    = "#0000FF",
+    subregion = "#FF0000",
+    colony    = "#00B050"
+  )
+  
+  delta_parts <- list()
+  
+  for (mk in unique(window_long$model_key)) {
+    model_folder <- file.path(output_dir, disk_safe_name(mk))
+    disk_create_dir(model_folder)
+    
+    model_long <- window_long |>
+      dplyr::filter(model_key == mk)
+    
+    year_breaks <- sort(unique(model_long$window_start_year))
+    
+    p_window <- ggplot2::ggplot(
+      model_long,
+      ggplot2::aes(x = window_start_year, y = skill_score, color = scale, group = scale)
+    ) +
+      ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.7) +
+      ggplot2::geom_line(linewidth = 0.9, alpha = 0.8) +
+      ggplot2::geom_point(size = 2.5, alpha = 0.9) +
+      ggplot2::facet_grid(entity ~ metric_label, scales = "free_y") +
+      ggplot2::scale_color_manual(values = scale_colors) +
+      ggplot2::scale_x_continuous(name = "Forecast Window Start Year", breaks = year_breaks) +
+      ggplot2::theme_classic(base_size = 12) +
+      ggplot2::labs(
+        title    = paste0(mk, ": Skill Score per Sliding Window"),
+        subtitle = "Each point = one CV window | colored by spatial scale",
+        y        = "Skill Score (vs Baseline)",
+        color    = "Scale"
+      ) +
+      ggplot2::theme(
+        legend.position  = "bottom",
+        axis.line        = ggplot2::element_line(linewidth = 1),
+        axis.text.x      = ggplot2::element_text(angle = 45, hjust = 1, size = 9),
+        strip.background = ggplot2::element_rect(fill = "grey90", color = NA),
+        strip.text       = ggplot2::element_text(face = "bold", size = 10),
+        plot.title       = ggplot2::element_text(face = "bold", size = 14),
+        plot.subtitle    = ggplot2::element_text(size = 11, color = "gray40")
+      )
+    
+    report_save_png(
+      p_window, file.path(model_folder, "window_skill_by_scale.png"),
+      width  = max(10, length(year_breaks) * 0.7),
+      height = max(6,  dplyr::n_distinct(model_long$entity) * 2.5),
+      dpi    = 300
+    )
+    
+    # Compute delta (system - subregion)
+    if (all(c("system", "subregion") %in% unique(model_long$scale))) {
+      delta_id_cols <- intersect(
+        c("model_key", "species", "entity", "window", "window_start_year", "test_start", "metric", "metric_label"),
+        names(model_long)
+      )
+      
+      delta_df <- model_long |>
+        dplyr::filter(scale %in% c("system", "subregion")) |>
+        dplyr::group_by(dplyr::across(dplyr::all_of(delta_id_cols)), scale) |>
+        dplyr::summarise(skill_score = mean(skill_score, na.rm = TRUE), .groups = "drop") |>
+        tidyr::pivot_wider(
+          id_cols     = dplyr::all_of(delta_id_cols),
+          names_from  = scale,
+          values_from = skill_score,
+          values_fn   = mean
+        ) |>
+        dplyr::filter(!is.na(system), !is.na(subregion)) |>
+        dplyr::mutate(delta_skill = system - subregion)
+      
+      if (nrow(delta_df) > 0L) {
+        delta_parts[[mk]] <- delta_df
+        year_breaks_delta <- sort(unique(delta_df$window_start_year))
+        
+        p_delta <- ggplot2::ggplot(
+          delta_df,
+          ggplot2::aes(x = window_start_year, y = delta_skill, color = metric_label, group = metric_label)
+        ) +
+          ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.7) +
+          ggplot2::geom_line(linewidth = 1, alpha = 0.8) +
+          ggplot2::geom_point(size = 2.5) +
+          ggplot2::facet_wrap(~entity, ncol = 2, scales = "free_y") +
+          ggplot2::scale_color_brewer(palette = "Dark2") +
+          ggplot2::scale_x_continuous(name = "Forecast Window Start Year", breaks = year_breaks_delta) +
+          ggplot2::theme_classic(base_size = 12) +
+          ggplot2::labs(
+            title    = paste0(mk, ": Skill Delta per Window (System \u2212 Subregion)"),
+            subtitle = "Positive = system outperforms subregion | Negative = subregion wins",
+            y        = "\u0394 Skill Score (system \u2212 subregion)",
+            color    = "Metric"
+          ) +
+          ggplot2::theme(
+            legend.position  = "bottom",
+            axis.line        = ggplot2::element_line(linewidth = 1),
+            axis.text.x      = ggplot2::element_text(angle = 45, hjust = 1, size = 9),
+            strip.background = ggplot2::element_rect(fill = "grey90", color = NA),
+            strip.text       = ggplot2::element_text(face = "bold", size = 10),
+            plot.title       = ggplot2::element_text(face = "bold", size = 14),
+            plot.subtitle    = ggplot2::element_text(size = 11, color = "gray40")
+          )
+        
+        report_save_png(
+          p_delta, file.path(model_folder, "window_delta_skill.png"),
+          width  = max(10, length(year_breaks_delta) * 0.7),
+          height = max(6,  dplyr::n_distinct(delta_df$entity) * 2.5),
+          dpi    = 300
+        )
+        
+        utils::write.csv(delta_df, file.path(model_folder, "window_delta_skill.csv"), row.names = FALSE)
+      }
     }
   }
   
-  cross_delta <- cross_delta |>
-    dplyr::filter(is.finite(system), is.finite(subregion)) |>
-    dplyr::mutate(delta_skill = system - subregion)
+  # ---------------------------------------------------------------------------
+  # 2. CROSS-MODEL DELTA PLOTS
+  # ---------------------------------------------------------------------------
+  cross_delta <- dplyr::bind_rows(delta_parts)
   
-  utils::write.csv(
-    cross_delta,
-    file.path(output_dir, "all_models_window_delta.csv"),
-    row.names = FALSE
-  )
-  
-  if (!nrow(cross_delta)) {
-    warning(
-      "No matching finite system/subregion rows; ",
-      "check models, species, metrics and test years.",
-      call. = FALSE
-    )
-    return(invisible(list(
-      raw = raw, scale_means = scale_means,
-      delta = cross_delta
-    )))
-  }
-  
-  for (key in unique(cross_delta$model_key)) {
-    part <- dplyr::filter(
-      cross_delta, model_key == .env$key
-    )
-    model_dir <- file.path(output_dir, disk_safe_name(key))
-    disk_create_dir(model_dir)
+  if (nrow(cross_delta) > 0L) {
+    utils::write.csv(cross_delta, file.path(output_dir, "all_models_window_delta.csv"), row.names = FALSE)
     
-    utils::write.csv(
-      part, file.path(model_dir, "window_delta_skill.csv"),
-      row.names = FALSE
-    )
+    cross_year_breaks <- sort(unique(cross_delta$window_start_year))
     
-    p <- ggplot2::ggplot(
-      part,
-      ggplot2::aes(
-        x = test_start, y = delta_skill,
-        colour = metric_label, group = metric_label
-      )
+    p_cross <- ggplot2::ggplot(
+      cross_delta,
+      ggplot2::aes(x = window_start_year, y = delta_skill, color = model_key, group = model_key)
     ) +
-      ggplot2::geom_hline(
-        yintercept = 0, linetype = "dashed", colour = "grey50"
-      ) +
-      ggplot2::geom_line() +
-      ggplot2::geom_point(size = 2) +
-      ggplot2::facet_wrap(~species, scales = "free_y") +
-      ggplot2::theme_classic(base_size = 11) +
-      ggplot2::theme(legend.position = "bottom") +
+      ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.7) +
+      ggplot2::geom_line(linewidth = 0.9, alpha = 0.8) +
+      ggplot2::geom_point(size = 2, alpha = 0.9) +
+      ggplot2::facet_grid(entity ~ metric_label, scales = "free_y") +
+      ggplot2::scale_x_continuous(name = "Forecast Window Start Year", breaks = cross_year_breaks) +
+      ggplot2::theme_classic(base_size = 12) +
       ggplot2::labs(
-        title = paste(
-          key, "— system minus mean subregional skill"
-        ),
-        subtitle = paste(
-          "Positive: system skill is higher;",
-          "negative: mean subregional skill is higher"
-        ),
-        x = "Forecast start year",
-        y = "Skill difference",
-        colour = "Metric"
+        title    = "All Models: Skill Delta per Window (System \u2212 Subregion)",
+        subtitle = "Positive = system outperforms subregion | Negative = subregion wins",
+        y        = "\u0394 Skill Score (system \u2212 subregion)",
+        color    = "Model"
+      ) +
+      ggplot2::theme(
+        legend.position  = "bottom",
+        axis.line        = ggplot2::element_line(linewidth = 1),
+        axis.text.x      = ggplot2::element_text(angle = 45, hjust = 1, size = 9),
+        strip.background = ggplot2::element_rect(fill = "grey90", color = NA),
+        strip.text       = ggplot2::element_text(face = "bold", size = 10),
+        plot.title       = ggplot2::element_text(face = "bold", size = 14),
+        plot.subtitle    = ggplot2::element_text(size = 11, color = "gray40")
       )
     
-    report_attempt(
-      paste(key, "delta plot"),
-      report_save_png(
-        p, file.path(model_dir, "window_delta_skill.png"),
-        width = 12, height = 8, dpi = 200
+    report_save_png(
+      p_cross, file.path(output_dir, "all_models_window_delta.png"),
+      width  = max(12, length(cross_year_breaks) * 0.7),
+      height = max(8,  dplyr::n_distinct(cross_delta$entity) * 2.5),
+      dpi    = 300
+    )
+    
+    p_delta_density <- ggplot2::ggplot(
+      cross_delta,
+      ggplot2::aes(x = delta_skill, fill = model_key, color = model_key)
+    ) +
+      ggplot2::geom_density(alpha = 0.15, linewidth = 1.1) +
+      ggplot2::geom_vline(xintercept = 0, linetype = "dashed", color = "gray40", linewidth = 0.7) +
+      ggplot2::annotate("text", x = -0.05, y = Inf, label = "\u2190 Subregion better", hjust = 1, vjust = 1.5, size = 3.5, color = "gray40") +
+      ggplot2::annotate("text", x =  0.05, y = Inf, label = "System better \u2192", hjust = 0, vjust = 1.5, size = 3.5, color = "gray40") +
+      ggplot2::facet_wrap(~metric_label, ncol = 1, scales = "free_y") +
+      ggplot2::scale_fill_brewer(palette  = "Dark2") +
+      ggplot2::scale_color_brewer(palette = "Dark2") +
+      ggplot2::theme_classic(base_size = 13) +
+      ggplot2::labs(
+        title    = "All Models: Distribution of Skill Delta",
+        subtitle = "System \u2212 Subregion | Positive = system wins | Negative = subregion wins",
+        x        = "\u0394 Skill Score (system \u2212 subregion)",
+        y        = "Density", fill = "Model", color = "Model"
+      ) +
+      ggplot2::theme(
+        legend.position  = "bottom",
+        axis.line        = ggplot2::element_line(linewidth = 1),
+        strip.background = ggplot2::element_rect(fill = "grey90", color = NA),
+        strip.text       = ggplot2::element_text(face = "bold", size = 11),
+        plot.title       = ggplot2::element_text(face = "bold", size = 14),
+        plot.subtitle    = ggplot2::element_text(size = 11, color = "gray40")
       )
-    )
+    
+    report_save_png(p_delta_density, file.path(output_dir, "all_models_delta_density.png"), width = 10, height = 10, dpi = 300)
+    
+    p_delta_ecdf <- ggplot2::ggplot(cross_delta, ggplot2::aes(x = delta_skill, color = model_key)) +
+      ggplot2::stat_ecdf(linewidth = 1.2) +
+      ggplot2::geom_vline(xintercept = 0, linetype = "dashed", color = "gray40", linewidth = 0.7) +
+      ggplot2::annotate("text", x = -0.05, y = 0.5, label = "\u2190 Subregion better", hjust = 1, size = 3.5, color = "gray40") +
+      ggplot2::annotate("text", x =  0.05, y = 0.5, label = "System better \u2192", hjust = 0, size = 3.5, color = "gray40") +
+      ggplot2::facet_wrap(~metric_label, ncol = 1, scales = "free_x") +
+      ggplot2::scale_color_brewer(palette = "Dark2") +
+      ggplot2::theme_classic(base_size = 13) +
+      ggplot2::labs(
+        title    = "All Models: ECDF of Skill Delta",
+        subtitle = "System \u2212 Subregion | Positive = system wins | Negative = subregion wins",
+        x        = "\u0394 Skill Score (system \u2212 subregion)",
+        y        = "Cumulative Probability", color = "Model"
+      ) +
+      ggplot2::theme(
+        legend.position  = "bottom",
+        axis.line        = ggplot2::element_line(linewidth = 1),
+        strip.background = ggplot2::element_rect(fill = "grey90", color = NA),
+        strip.text       = ggplot2::element_text(face = "bold", size = 11),
+        plot.title       = ggplot2::element_text(face = "bold", size = 14),
+        plot.subtitle    = ggplot2::element_text(size = 11, color = "gray40")
+      )
+    
+    report_save_png(p_delta_ecdf, file.path(output_dir, "all_models_delta_ecdf.png"), width = 10, height = 10, dpi = 300)
+    
+    p_delta_violin <- ggplot2::ggplot(
+      cross_delta,
+      ggplot2::aes(x = model_key, y = delta_skill, fill = model_key, color = model_key)
+    ) +
+      ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "gray40", linewidth = 0.7) +
+      ggplot2::geom_violin(alpha = 0.3, linewidth = 0.9, trim = FALSE) +
+      ggplot2::geom_boxplot(width = 0.08, alpha = 0.8, outlier.shape = NA, color = "gray20") +
+      ggplot2::facet_wrap(~metric_label, ncol = 1, scales = "free_y") +
+      ggplot2::scale_fill_brewer(palette  = "Dark2") +
+      ggplot2::scale_color_brewer(palette = "Dark2") +
+      ggplot2::theme_classic(base_size = 13) +
+      ggplot2::labs(
+        title    = "All Models: Skill Delta Distribution (System \u2212 Subregion)",
+        subtitle = "Positive = system wins | Negative = subregion wins | Line = median",
+        x        = NULL,
+        y        = "\u0394 Skill Score (system \u2212 subregion)",
+        fill     = "Model", color = "Model"
+      ) +
+      ggplot2::theme(
+        legend.position  = "bottom",
+        axis.line        = ggplot2::element_line(linewidth = 1),
+        axis.text.x      = ggplot2::element_text(angle = 45, hjust = 1, face = "bold", size = 10),
+        strip.background = ggplot2::element_rect(fill = "grey90", color = NA),
+        strip.text       = ggplot2::element_text(face = "bold", size = 11),
+        plot.title       = ggplot2::element_text(face = "bold", size = 14),
+        plot.subtitle    = ggplot2::element_text(size = 11, color = "gray40")
+      )
+    
+    report_save_png(p_delta_violin, file.path(output_dir, "all_models_delta_violin.png"), width = 12, height = 10, dpi = 300)
+    
+    # -------------------------------------------------------------------------
+    # 3. MARGINAL DISTRIBUTION PLOTS (if ggExtra is available)
+    # -------------------------------------------------------------------------
+    if (requireNamespace("ggExtra", quietly = TRUE)) {
+      for (ent in unique(cross_delta$entity)) {
+        for (met in unique(cross_delta$metric_label)) {
+          df_sub <- cross_delta |>
+            dplyr::filter(entity == ent, metric_label == met)
+          
+          if (nrow(df_sub) < 2L) next
+          
+          p_base <- ggplot2::ggplot(
+            df_sub,
+            ggplot2::aes(x = window_start_year, y = delta_skill, color = model_key, group = model_key)
+          ) +
+            ggplot2::geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.7) +
+            ggplot2::geom_line(linewidth = 0.9, alpha = 0.8) +
+            ggplot2::geom_point(size = 2, alpha = 0.9) +
+            ggplot2::scale_x_continuous(name = "Forecast Window Start Year", breaks = sort(unique(df_sub$window_start_year))) +
+            ggplot2::theme_classic(base_size = 12) +
+            ggplot2::labs(
+              title    = paste0("Skill Delta: ", ent, " | ", met),
+              subtitle = "Positive = system wins | Negative = subregion wins",
+              y        = "\u0394 Skill Score (system \u2212 subregion)",
+              color    = "Model"
+            ) +
+            ggplot2::theme(
+              legend.position = "bottom",
+              axis.text.x     = ggplot2::element_text(angle = 45, hjust = 1, size = 9)
+            )
+          
+          p_marginal <- tryCatch(
+            ggExtra::ggMarginal(
+              p_base,
+              margins     = "y",
+              type        = "density",
+              groupColour = TRUE,
+              groupFill   = TRUE,
+              size        = 4
+            ),
+            error = function(e) NULL
+          )
+          
+          if (!is.null(p_marginal)) {
+            clean_ent <- tolower(gsub("[^A-Za-z0-9]", "_", ent))
+            clean_met <- tolower(gsub("[^A-Za-z0-9]", "_", met))
+            fname     <- sprintf("window_delta_%s_%s.png", clean_ent, clean_met)
+            
+            report_save_png(p_marginal, file.path(output_dir, fname), width = 12, height = 5, dpi = 300)
+          }
+        }
+      }
+    }
   }
-  
-  p_all <- ggplot2::ggplot(
-    cross_delta,
-    ggplot2::aes(
-      x = test_start, y = delta_skill,
-      colour = model_key, group = model_key
-    )
-  ) +
-    ggplot2::geom_hline(
-      yintercept = 0, linetype = "dashed", colour = "grey50"
-    ) +
-    ggplot2::geom_line() +
-    ggplot2::geom_point(size = 2) +
-    ggplot2::facet_grid(
-      species ~ metric_label, scales = "free_y"
-    ) +
-    ggplot2::theme_classic(base_size = 11) +
-    ggplot2::theme(legend.position = "bottom") +
-    ggplot2::labs(
-      title = "System minus mean subregional skill",
-      subtitle = "Unclipped scores; matching forecast start years",
-      x = "Forecast start year",
-      y = "Skill difference",
-      colour = "Model"
-    )
-  
-  report_attempt(
-    "All-model delta plot",
-    report_save_png(
-      p_all,
-      file.path(output_dir, "all_models_window_delta.png"),
-      width = 14,
-      height = max(
-        7, dplyr::n_distinct(cross_delta$species) * 2
-      ),
-      dpi = 200
-    )
-  )
-  
-  p_ecdf <- ggplot2::ggplot(
-    cross_delta,
-    ggplot2::aes(
-      x = delta_skill, colour = model_key
-    )
-  ) +
-    ggplot2::stat_ecdf() +
-    ggplot2::geom_vline(
-      xintercept = 0, linetype = "dashed", colour = "grey50"
-    ) +
-    ggplot2::facet_wrap(
-      ~metric_label, scales = "free_x"
-    ) +
-    ggplot2::theme_classic(base_size = 11) +
-    ggplot2::theme(legend.position = "bottom") +
-    ggplot2::labs(
-      title = "Distribution of scale skill differences",
-      x = "System minus mean subregional skill",
-      y = "Empirical cumulative probability",
-      colour = "Model"
-    )
-  
-  report_attempt(
-    "Scale delta ECDF",
-    report_save_png(
-      p_ecdf,
-      file.path(output_dir, "all_models_delta_ecdf.png"),
-      width = 12, height = 8, dpi = 200
-    )
-  )
   
   invisible(list(
-    raw = raw,
-    scale_means = scale_means,
-    delta = cross_delta
+    raw             = raw,
+    window_long     = window_long,
+    overall_summary = overall_summary,
+    cross_delta     = cross_delta
   ))
 }
 
