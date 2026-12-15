@@ -1066,9 +1066,11 @@ compare_scales <- function(
     row.names = FALSE
   )
   
+  # Filter finite rows and apply lower-tail winsorizing at -1
   finite <- dplyr::filter(
     raw, is.finite(skill_score), !is.na(test_start)
-  )
+  ) |>
+    dplyr::mutate(skill_score = pmax(skill_score, -1))
   
   if (!nrow(finite)) stop("No finite skill values for comparison.")
   
