@@ -163,6 +163,13 @@ get_data_water <- function(
 # extracted caches are retained.
 # =============================================================================
 
+
+
+# TO ADD FOR FORECASTABILITY ----------------------------------------------
+# might need a rebuild to incoperate this, is in python, but should still work
+# https://huggingface.co/blog/huggingface/forecasting-weather-with-transformers
+
+
 # -----------------------------------------------------------------------------
 # EDEN BOUNDARIES
 # -----------------------------------------------------------------------------
