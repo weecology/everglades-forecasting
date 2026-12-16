@@ -1,516 +1,406 @@
+```markdown
 # Wading Bird Population Forecasting
 
-A comparative forecasting framework for Everglades wading bird populations using dynamic GAMs and traditional time series models.
+A comparative forecasting framework for Everglades wading bird populations using dynamic Generalized Additive Models (mvgam) and traditional time series models (fable), with sliding-window cross-validation and multi-scale spatial comparisons.
+
+---
 
 ## Overview
-This project implements sliding window cross-validation to compare multiple forecasting approaches for wading bird populations in the Florida Everglades. Models incorporate water management covariates and evaluate predictions using probabilistic numeric accuracy (CRPS), point-forecast accuracy (RMSE), and ordinal accuracy (RPS).
 
-**Species Options:**
-The pipeline dynamically handles species filtering based on configuration:
-- **`top6` (Default):** 
-  - Great Blue Heron (gbhe)
-  - Great Egret (greg)
-  - Roseate Spoonbill (rosp)
-  - Snowy Egret (sneg)
-  - White Ibis (whib)
-  - Wood Stork (wost)
-- **`all`:** All identified species in the database.
-- **Custom List:** E.g., `["anhi", "limp", "snki"]`.
-- **Unknowns:** Option to retain unidentified counts (e.g., small white heron) via `include_unknowns`.
-- **System Totals:** Option to aggregate all selected species into a single `Total` biomass count for system-wide or regional capacity forecasting.
+The pipeline evaluates forecast skill across species, spatial scales, and model families using three metrics:
 
-**Spatial Hierarchy:**
-```text
-all
-└── subregion (8 regions: 1, 2a, 2b, 3an, 3as, 3ase, 3b, inlandenp)
-      └── colony (33 viable colonies ≥15 years)
-``` 
+- **CRPS** — Continuous Ranked Probability Score (full predictive distribution accuracy)
+- **RMSE** — Root Mean Squared Error (point-forecast accuracy)
+- **RPS** — Ranked Probability Score (ordinal categorical accuracy)
+
+All results are saved to disk window-by-window to control memory use. Skill scores are computed relative to a baseline model and lower-tail winsorized at −1 for visualization.
+
+---
 
 ## Installation
 
 ```r
-# Required packages
 install.packages(c(
-  "config",        # Configuration management
-  "conflicted",    # Namespace conflict handling
-  "distributional",# Vectorised probability distributions
-  "dplyr",         # Data manipulation
-  "fable",         # Traditional time series models
-  "feasts",        # Feature extraction
-  "ggplot2",       # Figures
-  "glue",          # String formatting
-  "remotes",       # install from github
-  "scales",        # for nice plotts 
-  "tidyr",         # Data structure
-  "tsibble",       # Time series tibbles
-  "verification",  # RPS scoring
-  "zoo",           # Interpolation
-  "future",        # Parallel processing
-  "furrr",         # Parallel mapping
-  "digest"         # Caching
-  "pdftools"       # Save all forecasts to pdf
+  "config", "conflicted", "digest", "distributional",
+  "dplyr", "fable", "fabletools", "feasts",
+  "future", "ggExtra", "ggplot2",
+  "patchwork", "pdftools", "qpdf",
+  "readr", "remotes", "sf", "terra",
+  "tibble", "tidyr", "tsibble", "yaml", "zoo"
 ))
 
-# Install from GitHub
-remotes::install_github("nicholasjclark/mvgam")  # Dynamic GAMs
-remotes::install_github("weecology/wader")        # Bird count data
-remotes::install_github("weecology/edenr")        # Everglades water data
-remotes::install_github("hendersontrent/fable.gam") #Fable GAMs
+remotes::install_github("nicholasjclark/mvgam")     # Dynamic GAMs (v2.0+)
+remotes::install_github("weecology/wader")           # Wading bird census
+remotes::install_github("weecology/edenR")           # EDEN water covariates
+remotes::install_github("hendersontrent/fable.gam")  # Fable GAM extension
 ```
 
+---
 
-## Strucutre
-```
+## Directory Structure
+
+```text
 .
-├── main.R                          # Main execution script
-├── config.yml                      # Configuration profiles & settings
-├── data_functions.R                # Data loading, aggregation, and caching
-├── evaluation.R                    # Cross-validation and metrics
-├── plotting.R                      # Visualization functions
-├── generate_forecast_pdfs.R        # Forecast PDF generation and .rds cleanup
-├── cache/                          # Auto-generated data/model cache folder
+├── config.yml                        # All configuration profiles
+├── utils.R                           # Shared helpers, disk I/O, guards
+├── data.R                            # EDEN water, PRISM temperature, bird data
+├── fit.R                             # mvgam data prep, CRPS/RMSE/RPS scoring
+├── evaluate.R                        # Sliding-window cross-validation
+├── report.R                          # Skill plots, PDFs, scale comparisons
+├── pipeline.R                        # Orchestration and run_all_scales()
 ├── models/
-│   ├── mvgam_baseline.R            # Baseline longterm average model
-│   ├── mvgam_ar.R                  # AR model with smooth water covariates
-│   ├── mvgam_ar_exog.R             # AR with linear covariates
-│   ├── mvgam_ar_exog_plus.R        # AR with tensor product interactions
-│   ├── mvgam_species_specific.R    # Species-specific smooth responses
-│   ├── mvgam_trait.R               # Trait-weighted covariate effects
-│   ├── mvgam_trait2.R              # Traits + guilds + body size
-│   └── fable_models.R              # ARIMA, TSLM, ARIMA-exog, GAM
-└── results/
-    └── <run_folder>/
-        ├── forecast_results.rds
-        ├── metrics_only.rds
-        ├── config.rds
-        ├── forecast_pdf_manifest.csv
-        ├── mvgam_crps_skill_over_time.png
-        ├── mvgam_rps_skill_over_time.png
-        ├── mvgam_best_model_counts.png
-        └── windows/
-            └── <location>_<test_year>/
-                ├── train_data.rds
-                ├── test_data.rds
-                └── mvgam/
-                    └── <model>/
-                        ├── forecast.pdf   # Native forecast plots
-                        └── metrics.rds
-```     
- ### Forecast horizon
+│   ├── mvgam_baseline.R              # Long-term series intercept
+│   ├── mvgam_ar.R                    # AR(1) latent process
+│   ├── mvgam_ar_exog.R               # AR(1) + linear water covariates
+│   ├── mvgam_ar_exog_plus.R          # AR(1) + t2() tensor interaction
+│   ├── mvgam_species_specific.R      # Shared smooths + per-species fs deviations
+│   ├── mvgam_trait.R                 # Trait-informed covariate smooths
+│   ├── mvgam_trait2.R                # Traits + guilds + allometric scaling
+│   └── fable_models.R                # ARIMA, TSLM, ARIMA-exog, GAM
+├── cache/                            # Hashed data caches (auto-generated)
+├── WaterData/                        # Cached EDEN covariate CSVs
+├── PrismData/                        # Downloaded PRISM daily rasters
+└── results/                          # Pipeline output (auto-generated)
+```
 
-In the current `main.R`, an explicit `forecast_horizon` overrides `test_years`.
+---
 
-Both frameworks forecast the complete held-out test window. For annual data, a horizon of `2` means two forecast years per CV window.
+## Species Options
 
-These are cross-validation forecasts, not additional forecasts beyond the latest observation year.
+Configured via `config.yml` or the `species` argument of `run_all_scales()`:
 
-The wrapper can override the horizon:
+| Value | Description |
+|---|---|
+| `"top6"` | Great Blue Heron, Great Egret, Roseate Spoonbill, Snowy Egret, White Ibis, Wood Stork |
+| `"all"` | All species in the database |
+| `c("wost", "whib")` | Custom species list |
+| `"total"` | Aggregate selected species into a single `"Total"` series |
+
+---
+
+**Top 6 (default)**
+
+| Code | Common Name |
+|---|---|
+| `gbhe` | Great Blue Heron |
+| `greg` | Great Egret |
+| `rosp` | Roseate Spoonbill |
+| `sneg` | Snowy Egret |
+| `whib` | White Ibis |
+| `wost` | Wood Stork |
+
+**Additional species (available with `include_species: "all"`)**
+
+| Code | Common Name |
+|---|---|
+| `anhi` | Anhinga |
+| `lada` | Large Dark Ardeid (generic) |
+| `lawh` | Large White Ardeid (generic) |
+| `limp` | Limpkin |
+| `smda` | Small Dark Ardeid (generic) |
+| `smhe` | Small Heron (generic) |
+| `smwh` | Small White Ardeid (generic) |
+| `trhe` | Tricolored Heron |
+| `unkn` | Unknown species |
+
+The generic codes (`lada`, `lawh`, `smda`, `smhe`, `smwh`, `unkn`) are excluded by default even when using `include_species: "all"`, unless `include_unknowns: true` is also set.
+
+---
+
+## Spatial Levels
+
+| Level | Description | Water join |
+|---|---|---|
+| `system` | One series per species, Everglades-wide | `region == "all"` |
+| `subregion` | One series per species × subregion | Per-subregion |
+| `colony` | One series per species × colony | Via subregion |
+
+> Regions `bigcypress` and `coastal` are excluded by default because they lack water covariate coverage.
+
+---
+
+## Quick Start
+
+### Single scale run
 
 ```r
-FORECAST_HORIZON <- 2
-base_config$forecast_horizon <- FORECAST_HORIZON
-```   
-    
-## Workflow
+source("pipeline.R")
 
-#config.R
-choose 
-- dgam/fable models you want to use. 
-- run fable and dgam
-- ordinal evaluation or not
-- ordinal breaks
-- training and testing windown size
+# Run the testing profile (baseline + AR, 3 windows, system scale)
+run_forecasting_pipeline(profile = "testing")
 
-```
-main.R:
-  ↓
-if sliding_window_breaks = FALSE:
-    Compute breaks once from full dataset
-    ↓
-    filter_ordinal_years(ordinal_years) → subset if needed
-    ↓
-    precomputed_breaks = [species-specific quantiles]
-else:
-    precomputed_breaks = NULL
-  ↓
-Pass to fit_sliding_window()
-  ↓
-For each window:
-    ↓
-    Save train_data.rds and test_data.rds to disk
-    ↓
-    For each model:
-        Fit model → save forecast.rds → generate native PDF → delete .rds
-    ↓
-    if precomputed_breaks exists:
-        Use fixed breaks
-    else:
-        Compute from training window
-        ↓
-        filter_ordinal_years(ordinal_years) → subset if needed
-  ↓
-Save metrics_only.rds (small, for cross-scale comparisons)
-  ↓
-generate_plots() → skill plots + forecast PDFs
+# Run a specific scale
+run_single_scale("subregion", profile = "test_subregion")
 ```
 
+### Multi-scale comparison run
 
-## Evaluations
+```r
+source("pipeline.R")
 
-# CRPS (numeric)
+result <- run_all_scales(
+  profile         = "run_all_scales_test",
+  scales          = c("system", "subregion"),
+  species         = "top6",
+  models          = c("mvgam"),
+  mvgam_models    = c("baseline", "ar", "ar_exog"),
+  exclude_ordinal = FALSE,
+  mvgam_family    = "nb",
+  windows         = NA,           # all available
+  horizon         = 2L,
+  exclude_regions = c("bigcypress", "coastal")
+)
 ```
-Continuous Ranked Probability Score
-↓
-Measures: How close is predicted distribution to actual count?
-Lower = Better
-```
 
-### RMSE (numeric point-forecast accuracy)
-Root Mean Squared Error measures the difference between point forecasts and observed counts:
+Both scale runs are saved inside a single timestamped parent directory:
 
 ```text
-RMSE = sqrt(mean((prediction - observed_count)^2))
+results/scale_comparison_system-subregion_top6_baseline_ar_ar_exog_0w_2h_<timestamp>/
+  ├── master_config.rds
+  ├── scale_run_manifest.csv
+  ├── system_top6_baseline_ar_ar_exog_0w_2h_<timestamp>/     ← system run
+  ├── subregion_top6_baseline_ar_ar_exog_0w_2h_<timestamp>/  ← subregion run
+  └── comparison/                                             ← cross-scale figures
 ```
 
-RMSE is expressed in the same units as the observed counts and penalizes large errors more strongly than small errors.
+### Replot without refitting
 
-**Lower = Better.**
+```r
+source("report.R")
 
-The pipeline calculates RMSE within each cross-validation test window, separately for each model and species, and each region where applicable.
+# Replot skill figures from a saved run
+run_dir <- "results/system_top6_baseline_ar_3w_2h_<timestamp>"
+saved   <- readRDS(file.path(run_dir, "forecast_results.rds"))
+plot_framework_skills(saved$mvgam$metrics, "mvgam", run_dir)
 
-Point forecasts differ between frameworks:
-- **mvgam:** Uses the predictive median (`Estimate`, extracted from `predQ50`).
-- **fable:** Uses the predictive mean (`.mean`).
-
-This distinction should be considered when comparing RMSE across frameworks. For a one-year test window with one observation per series, RMSE equals the absolute forecast error.
-
-RMSE is calculated independently of ordinal evaluation: disabling `use_ordinal` does not disable RMSE.
-
-
-
-# RPS (Ordinal)
-```
-Ranked Probability Score
-↓
-Step 1: Define categories from training data quantiles
-        Low: < 33rd percentile
-        Medium: 33rd - 50th percentile  
-        High: 50th - 67th percentile
-        Very High: > 67th percentile
-↓
-Step 2: Convert predictions to category probabilities
-        P(Low) = pnorm(threshold_low, mean=prediction, sd=pred_sd)
-        P(Medium) = pnorm(threshold_med, ...) - P(Low)
-        ...
-↓
-Step 3: Score predicted probabilities vs actual category
-        Lower = Better
+# Generate scale comparison figures from two completed runs
+compare_scales(
+  run_dirs = c(
+    system    = "results/system_top6_...",
+    subregion = "results/subregion_top6_..."
+  ),
+  output_dir = "results/my_comparison"
+)
 ```
 
-# skill score
+---
+
+## Evaluation Metrics
+
+### CRPS
+Scores the full predictive distribution against the observation.  
+Lower = Better. Computed by `mvgam::score()` for mvgam and `fabletools::accuracy()` for fable.
+
+### RMSE
+Point-forecast accuracy:
+
 ```
-crps_skill = 1 - (model_crps / baseline_crps)
-rmse_skill = 1 - (model_rmse / baseline_rmse)
-rps_skill  = 1 - (model_rps / baseline_rps)
-
-
-> 0: Better than baseline
-= 0: Same as baseline
-< 0: Worse than baseline
-```
-
-A successful baseline forecast is required to calculate skill scores.
-Missing baseline scores or baseline scores of zero produce `NA`
-because the ratio cannot be calculated.
-
-
-## Visualization
-
-Four plots generated per model framework:
-
-    - CRPS Skill Over Time - Time series of skill scores by species
-    - RPS Skill Over Time - Ordinal accuracy evolution
-    - Combined Metrics - All metrics in faceted grid
-    - Best Model Counts - Winner frequency by species
-    
- 
-The `run_all_scales.R` wrapper includes available CRPS, RMSE, and RPS
-skill scores in:
-- Per-model window skill plots by spatial scale.
-- Per-model and cross-model window delta plots.
-- Marginal distribution plots.
-- Density, ECDF, and violin plots of skill deltas.
-- Per-window CSV outputs and aggregated summaries.
-
-RMSE appears under the **RMSE Skill** label.
-```text
-delta_skill = system_skill - subregion_skill
-
-Positive: System has higher skill relative to its baseline.
-Negative: Subregion has higher skill relative to its baseline.
+RMSE = sqrt(mean((Estimate − count)²))
 ```
 
-These deltas compare baseline-relative skill, not raw RMSE values.
+- **mvgam**: uses predictive median (`predQ50`)
+- **fable**: uses predictive mean (`.mean`)
 
-***All settings controlled via config.yml. Key options:***  
-```r 
+Lower = Better.
+
+### RPS (Ordinal)
+Scores cumulative category probabilities:
+
+1. Training-data quantiles (default: 33%, 50%, 67%) define four bins.
+2. Forecast distribution is converted to cumulative bin probabilities.
+3. Score penalizes probability mass assigned to wrong bins.
+
+Lower = Better.  
+- **mvgam**: normal approximation using the 95% CI width  
+- **fable**: exact CDF from the `distributional` object
+
+### Skill Scores & Lower-Tail Winsorizing
+
+```
+skill = 1 − (model_metric / baseline_metric)
+
+> 0  : outperforms baseline
+= 0  : equal to baseline
+< 0  : underperforms baseline (floored at −1 for plots)
+```
+
+Skill scores below −1 are **lower-tail winsorized** (`pmax(skill, -1)`) for visualization.  
+Raw unclipped values are always saved to CSV.
+
+---
+
+## Configuration
+
+All settings are controlled by `config.yml` using the `config` R package. Every profile inherits from `default`.
+
+```yaml
 default:
   spatial:
-    level: all                    # "all", "subregion", or "colony"
-    run_by_region: false          # true = separate model per spatial unit
-    forecast_totals: false        # true = sum counts to a single 'Total' category
-    include_species: "top6"       # "top6", "all", or list e.g., ["wost", "whib"]
-    include_unknowns: true        # true = keep 'unkn', 'smwh', etc. when using 'all'
-    min_years_required: 10        # Minimum years to include a spatial unit
-    
+    level: system           # "system" | "subregion" | "colony"
+    include_species: "top6" # "top6" | "all" | ["wost", "whib"]
+    forecast_totals: false  # collapse species into "Total"
+    exclude_regions: []
+    min_years_required: 10
+
   models:
     mvgam: [baseline, ar, ar_exog, ar_exog_plus, species_specific, trait, trait2]
     fable: [baseline, arima, tslm, arima_exog, gam]
-    
-  run_mvgam: true                 # Enable/disable mvgam framework
-  run_fable: true                 # Enable/disable fable framework
-  
-  use_ordinal: true               # true = CRPS + RPS, false = CRPS only
-  ordinal_breaks: [0.33, 0.50, 0.67] # Category boundaries (quantiles)
-  sliding_window_breaks: true     # true = recompute per window
-  ordinal_years: All              # Years used to define breaks
-  
-  train_years: 20                 # Training window size
-  test_years: 2                   # Test window size
-  
-  parallel:
-    enabled: true                 # Multicore processing
-    workers: null                 # null = auto-detect cores
-    
+
+  run_mvgam: false
+  run_fable: true
+
+  family: "nb"              # "nb" | "gaussian"
+  chains: 4
+  burnin: 2000
+  samples: 2000
+  adapt_delta: 0.95
+  max_treedepth: 10
+
+  train_years: 20
+  test_years: 2
+  cv_windows: null           # null = all available windows
+
+  use_ordinal: true
+  ordinal_breaks: [0.33, 0.50, 0.67]
+  sliding_window_breaks: true
+
   cache:
-    data: true                    # Speed up reruns by caching data prep
-    models: false                 # Speed up reruns by caching fitted models
-    
-  chains: 4                       # MCMC chains
-  burnin: 1500                    # MCMC warmup iterations
-  samples: 1500                   # MCMC sampling iterations
+    data: true
+    models: false
 ```
-    
-  ### Testing one window
 
-The pipeline does not retain every window's posterior draws in memory.
+### Key profiles
+
+| Profile | Purpose |
+|---|---|
+| `quick_test` | 1 chain, 1 window, baseline only — fastest smoke test |
+| `testing` | 2 chains, 3 windows, baseline + AR |
+| `test_subregion` | As `testing` but subregion level, `adapt_delta: 0.99` |
+| `run_all_scales_test` | 2 windows, 2 models — multi-scale smoke test |
+| `production` | Full run, all models, all windows |
+| `production_subregion` | As `production` but subregion level |
+
+> **Note on profile inheritance:** `config::get()` does a **shallow merge** of nested sub-lists. If a profile overrides `spatial:`, the entire `spatial` block must be repeated — only overriding individual keys is not supported.
+
+---
+
+## Outputs
+
+### Single-scale run directory
 
 ```text
-Load configuration and prepared data
-    ↓
-Select one CV window
-    ↓
-Save train_data.rds and test_data.rds
-    ↓
-For each selected model:
-    Fit model
-    Generate held-out forecast
-    Save forecast.rds
-    Optionally generate native PNG plots
-    Extract small predictions and metrics
-    Release the raw forecast object
-    ↓
-Proceed to the next window
-    ↓
-Save lightweight combined results and metrics_only.rds
-    ↓
-Run cross-scale comparisons
-    ↓
-Build one combined forecast PDF
-    ↓
-Validate PDF pages and labels
-    ↓
-Optionally delete processed raw forecasts and window inputs
+results/<scale>_<species>_<models>_<windows>w_<horizon>h_<timestamp>/
+  ├── config.rds
+  ├── data.rds
+  ├── forecast_results.rds               # predictions + metrics + window records
+  ├── metrics_only.rds                   # lightweight metrics for comparisons
+  ├── all_models_forecasts.pdf           # combined forecast PDF
+  ├── forecast_pdf_manifest.csv
+  ├── mvgam_crps_skill_over_time.png
+  ├── mvgam_rmse_skill_over_time.png
+  ├── mvgam_rps_skill_over_time.png
+  ├── mvgam_all_skills_over_time.png
+  ├── mvgam_best_model_counts.png
+  └── windows/
+      └── system_<test_year>/
+          ├── train_data.rds
+          ├── test_data.rds
+          └── mvgam/
+              ├── metadata.rds
+              ├── predictions.rds
+              ├── metrics.rds
+              └── <model>/
+                  ├── forecast.rds
+                  └── plots/             # native PNG plots (optional)
 ```
 
-Each model function retains its existing return format:
+### Multi-scale comparison directory
+
+```text
+results/scale_comparison_<scales>_<species>_<models>_<timestamp>/
+  ├── master_config.rds
+  ├── scale_run_manifest.csv
+  ├── <system run>/
+  ├── <subregion run>/
+  └── comparison/
+      ├── all_models_summary.csv
+      ├── window_skill_all_scales.csv    # raw unclipped skill scores
+      ├── window_skill_scale_means.csv
+      ├── all_models_window_delta.csv
+      ├── all_models_window_delta.png    # system − subregion timeseries
+      ├── all_models_delta_density.png
+      ├── all_models_delta_ecdf.png
+      ├── all_models_delta_violin.png
+      └── <model>/
+          ├── window_skill_by_scale.png
+          ├── window_delta_skill.png
+          ├── window_delta_skill.csv
+          └── window_delta_<entity>_<metric>.png   # marginal density
+```
+
+---
+
+## Temperature Data (PRISM)
+
+Daily mean, minimum, and maximum temperatures are downloaded from PRISM and extracted as polygon means over EDEN boundaries. Temperature data is stored as a **separate daily table** (`date`, `region`, `tmean_c`, `tmin_c`, `tmax_c`) and is not yet joined to the annual bird/water model inputs.
 
 ```r
-list(fc = fc, crps = crps)
+source("data.R")
+
+# Download and extract daily temperature (caches by month)
+daily_temp <- get_daily_temperature(
+  start_date = "1993-01-01",
+  end_date   = "2025-12-31"
+)
 ```
 
-The returned `window_objects` records contain metadata and relative file paths rather than full posterior arrays.
+Before using temperature as a forecast covariate, define a time-period summary (e.g., breeding season, water year) to avoid future-data leakage.
 
-Saving to disk reduces accumulation across windows, but an individual Stan fit and prediction calculation can still require substantial memory.
-
-### Window directory structure
-
-Before cleanup:
-
-```text
-<model>/<scale>/windows/
-└── <location>_<first_test_year>/
-    ├── train_data.rds
-    ├── test_data.rds
-    └── mvgam/
-        ├── metadata.rds
-        ├── predictions.rds
-        ├── metrics.rds
-        ├── baseline/
-        │   ├── forecast.rds
-        │   └── plots/
-        └── ar_exog/
-            ├── forecast.rds
-            └── plots/
-```
-
-For example, `1_2024` identifies spatial unit `1` and a forecast window beginning in 2024.
-
-Fable forecasts are saved under the window's `fable/` directory. Their saved layout can differ because one fable object may contain multiple models and series.  
-
-## Combined Forecast PDF
-
-The wrapper's final PDF stage creates:
-
-```text
-<scale_run_folder>/all_models_forecasts.pdf
-```
-
-The PDF is saved alongside the cross-model and cross-scale comparison figures.
-
-It contains one page per saved model/series forecast, covering the available models, species, regions, spatial scales, and windows.
-
-Pages are labelled with:
-
-```text
-Scale | Window | Model | Series
-```  
-
-### Fable pages
-
-## Verified Cleanup
-
-The final PDF section contains:
-
-```r
-DELETE_RAW_AFTER_VALIDATION <- TRUE
-```
-
-Set it to `FALSE` for the first test to retain source data while inspecting the combined PDF.
-
-When enabled, cleanup deletes only:
-
-- The processed `forecast.rds` files
-- Their associated `train_data.rds` files
-- Their associated `test_data.rds` files
-
-Cleanup retains:
-
-- `forecast_results.rds`
-- `metrics_only.rds`
-- Configuration files
-- Window metadata
-- Small prediction and metric tables
-- Comparison figures and CSV summaries
-- The combined PDF and manifests
-- Existing PNG plots
-
-**This is not a blanket deletion of all `.rds` files or every large file.**
-
-Deletion results and estimated reclaimed space are recorded in:
-
-```text
-forecast_cleanup_manifest.csv
-```
-
-After cleanup, raw forecast paths in the saved metadata refer to removed files. The PDF preserves figures, not predictive draws or fitted models.
-
-Consequently, the removed forecast distributions cannot be rescored or replotted from the PDF alone. Retain a separate backup if further posterior analysis is needed.
-
-## Final Results Structure
-
-```text
-results/
-└── top6_model_scale_run_<models>_<scales>-<timestamp>/
-    ├── all_models_forecasts.pdf
-    ├── forecast_pdf_manifest.csv
-    ├── forecast_cleanup_manifest.csv
-    ├── base_config.rds
-    ├── window_skill_all_scales.csv
-    ├── all_models_window_delta.png
-    ├── all_models_window_delta.csv
-    ├── all_models_summary.csv
-    ├── all_models_delta_density.png
-    ├── all_models_delta_ecdf.png
-    ├── all_models_delta_violin.png
-    ├── window_delta_marginal/
-    ├── mvgam_ar/
-    │   ├── window_skill_by_scale.png
-    │   ├── window_delta_skill.png
-    │   ├── window_delta_skill.csv
-    │   ├── system/
-    │   └── subregion/
-    └── mvgam_ar_exog/
-        ├── system/
-        └── subregion/
-```
+---
 
 ## Running on HiPerGator
 
-Install packages on a **login node** and run models on a **compute node**. Both use the shared R package library under `/blue`.
+### Setup (login node)
 
-### 1. Set up R and install packages on the login node
+```bash
+source setup_env.sh
+Rscript install_packages.R
+```
 
-From the project directory:
+### Interactive compute session
 
-    source setup_env.sh
-    Rscript install_packages.R
+```bash
+srundev --time 4:00:00 --mem 32gb --cpus-per-task 4
+```
 
-`setup_env.sh` loads R/4.6 and sets the package library to `/blue/ewhite/alexanderblochel/R/libs`. Do not load a separate GDAL module; on this system, it replaces the R module.
+### Execute (compute node)
 
+```bash
+source setup_env.sh
+Rscript -e "source('pipeline.R'); run_all_scales(profile = 'run_all_scales_production')"
+```
 
-### 2. Request a compute session
+Results are automatically zipped and the original folder removed when running on HiPerGator (`/blue/ewhite` is detected automatically).
 
-    srundev --time 2:00:00 --mem 32gb
-    
-
-### 3. Run the pipeline on the compute node
-
-From the project directory:
-
-    source setup_env.sh
-    Rscript run_all_scales.R
-
-You do not need to reinstall packages on the compute node. If a package is missing, install it on the login node into the shared `/blue` library, then retry. If an external download fails on the compute node, download or cache that data from the login node first.
-
-### 4. Retrieve results
-
-On HiPerGator, the final block of `run_all_scales.R` creates a `.zip` archive of `scale_run_folder` for Globus transfer and removes the original results folder. Check that the archive exists and contains the expected files. This archiving step is skipped when running locally.
-
-### Retrieve results
-
-The current wrapper creates a ZIP archive on HiPerGator and removes the original scale-run directory afterward.
-
-Before relying on that removal step, verify that archive creation succeeded and that the archive contains the combined PDF, manifests, configurations, and comparison outputs. A non-empty ZIP alone does not establish completeness.
+---
 
 ## Troubleshooting
 
-### Empty forecast PDFs
+### Forecast PDF pages are blank
+`mvgam::plot()` returns a ggplot/patchwork object in v2.0+ rather than drawing directly to the device. The pipeline captures and `print()`s the returned object. Confirm you are using the current `report.R`.
 
-Explicitly print returned ggplot/patchwork objects inside loops. Do not delete raw forecasts based only on a PDF's file size.
+### AR model fails at subregion with missing water covariates
+`bigcypress` and `coastal` have no water coverage. Always include `exclude_regions: ["bigcypress", "coastal"]` in any profile that uses the subregion level.
 
-Use the combined PDF's page-count and label validation.
+### Profile spatial block not being applied
+`config::get()` performs a shallow merge of nested sub-lists. If a profile overrides `spatial:`, repeat the full `spatial` block — partial overrides silently lose inherited fields.
 
-### Missing raw forecasts
-
-Older individual-PDF cleanup may already have removed `forecast.rds` files. An empty PDF cannot reconstruct the original predictive draws.
+### Severe divergences at subregion scale
+Joint models over 60+ series need `adapt_delta: 0.99` and `max_treedepth: 12` or higher. Use the `test_subregion` profile as a starting point, or set `run_by_region: true` to fit one model per region.
 
 ### Out-of-memory termination
+Raw forecast objects are saved to disk and released between models and windows. If memory is still exhausted, reduce `chains` or run models individually rather than jointly.
 
-Keep posterior forecasts on disk and load one model at a time. Avoid accumulating full forecast objects across windows.
-
-Use separate metrics files during post-processing, keep outer parallelism modest, and allocate enough memory for the largest individual fit.
-
-### Extreme forecast intervals
-
-Successful sampling does not guarantee convergence or reliable predictions. Inspect sampling diagnostics, predictive tails, covariate extrapolation, and the adequacy of the training window.
-
-Do not treat `type = "response"` as a general solution to extreme forecast values.
-
-### Package-loading failures
-
-Install or repair packages using the same R version and shared library used by the batch job.
-
-### Data updates and prepared caches
-
-Refreshing source observations or water data must also invalidate affected prepared-data caches. Otherwise, the pipeline can continue using an older cached dataset.
+### Stale data cache
+If water or bird source data is refreshed, delete the affected `cache/data_*.rds` files before the next run. The cache key is a hash of the spatial configuration, so changing `exclude_regions` or `include_species` automatically invalidates the cache.
+```
